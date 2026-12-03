@@ -56,7 +56,7 @@ Record at 1080p or 720p (`demo.mp4` or unlisted YouTube/Loom). **NEVER open `.en
 - In **Tab 2 / JSON**, show `tool_audit`: `check_plugin_safety`, `validate_plugin_manifest`, and `run_plugin_tests` (`4 passed in 1.99s`) executed inside `subagent()` + `Handoff`, not copied from Stage 1.
 
 ### 1:45 – 2:00 | 10/10 Audit, Automated Suite & Upstream PR (`#940`)
-- Run `.\.venv\Scripts\python.exe -m pytest -v` (`12 passed`) and `.\.venv\Scripts\python.exe -m minion_forge audit` (`10/10 PASS`, `5` findings), then briefly click **Tab 4 — Upstream PR (#940)** (`8 passed`, `git apply --check` clean).
+- Run `.\.venv\Scripts\python.exe -m pytest -v` (`13 passed`) and `.\.venv\Scripts\python.exe -m minion_forge audit` (`10/10 PASS`, `5` findings), then briefly click **Tab 4 — Upstream PR (#940)** (`8 passed`, `git apply --check` clean).
 
 ---
 

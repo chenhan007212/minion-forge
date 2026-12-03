@@ -40,10 +40,33 @@ _ALLOWED_TYPING_EXPORTS = frozenset(
 )
 
 ALLOWED_PLUGIN_EXACT_FROM: dict[str, frozenset[str]] = {
-    "asyncio": frozenset({"sleep"}),
     "typing": _ALLOWED_TYPING_EXPORTS,
     "openminion.tools": frozenset({"Plugin", "build_registrar", "tool"}),
 }
+
+FORBIDDEN_IMPORT_SYMBOLS = frozenset(
+    {
+        "sys",
+        "_sys",
+        "os",
+        "_os",
+        "builtins",
+        "_builtins",
+        "inspect",
+        "importlib",
+        "subprocess",
+        "codecs",
+        "types",
+        "shutil",
+        "pathlib",
+        "io",
+        "_io",
+        "_imp",
+        "_posixsubprocess",
+        "posix",
+        "nt",
+    }
+)
 
 ALLOWED_TEST_IMPORT_ROOTS = frozenset(
     {
@@ -133,6 +156,44 @@ FORBIDDEN_METHOD_NAMES = frozenset(
         "execv",
         "remove",
         "open",
+    }
+)
+
+FORBIDDEN_ATTR_NAMES = frozenset(
+    {
+        "cr_frame",
+        "cr_code",
+        "cr_await",
+        "cr_origin",
+        "gi_frame",
+        "gi_code",
+        "gi_yieldfrom",
+        "ag_frame",
+        "ag_code",
+        "ag_await",
+        "f_builtins",
+        "f_globals",
+        "f_locals",
+        "f_back",
+        "f_code",
+        "f_trace",
+        "tb_frame",
+        "tb_next",
+        "co_code",
+        "co_consts",
+        "co_names",
+        "co_varnames",
+        "co_freevars",
+        "co_cellvars",
+        "func_globals",
+        "func_code",
+        "func_closure",
+        "cell_contents",
+        "im_func",
+        "im_self",
+        "im_class",
+        "format_map",
+        *FORBIDDEN_IMPORT_SYMBOLS,
     }
 )
 
@@ -240,6 +301,10 @@ def _inspect_ast_allowlist(
                         errors.append(
                             f"Wildcard import from '{mod}' is disallowed in generated {role_label}."
                         )
+                    elif alias.name.startswith("_") or alias.name in FORBIDDEN_IMPORT_SYMBOLS:
+                        errors.append(
+                            f"Disallowed symbol import '{alias.name}' from '{mod}' in generated {role_label}."
+                        )
             else:
                 errors.append(
                     f"Disallowed import from '{mod}' in generated {role_label} (not in allowlist)."
@@ -258,6 +323,10 @@ def _inspect_ast_allowlist(
             if _is_dunder(node.attr):
                 errors.append(
                     f"Forbidden dunder attribute access '.{node.attr}' in generated {role_label}."
+                )
+            elif node.attr in FORBIDDEN_ATTR_NAMES:
+                errors.append(
+                    f"Forbidden introspection/module attribute access '.{node.attr}' in generated {role_label}."
                 )
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name):

@@ -1,6 +1,6 @@
 # MinionForge Threat Model & Security Boundaries (`v0.3.1`)
 
-MinionForge is engineered to prevent **accidental RCE during automated verification**, **secret exfiltration via generated tests**, **unapproved disk writes**, and **localhost CSRF**, while staying honest about what Python AST static analysis can and cannot enforce without OS virtualization.
+MinionForge is engineered to reduce **accidental RCE during automated verification** (not an adversarial security boundary), **secret exfiltration via generated tests**, **unapproved disk writes**, and **localhost CSRF**, while staying honest about what Python AST static analysis can and cannot enforce without OS virtualization.
 
 ---
 
@@ -15,8 +15,8 @@ MinionForge is engineered to prevent **accidental RCE during automated verificat
    - Disk writes and `pytest` execute **only after** `approval_callback` returns `ALLOW`.
    - Rejections (`DENY`) or `stdin` `EOF` (`approval_cancelled_eof`, CLI exit code `2`) halt before writing any plugin bundle, running `pytest`, invoking Stage 2, or loading Stage 3.
 3. **Best-Effort Static AST Allowlist (`safety.py`)**
-   - Checks both plugin and test sources against strict import allowlists (`ALLOWED_PLUGIN_IMPORT_ROOTS`, `ALLOWED_PLUGIN_EXACT_FROM` — e.g., `typing` without `get_type_hints`, `asyncio.sleep` without `create_subprocess_exec`, no `pytest` import in generated tests).
-   - Blocks dunder identifiers/subscripts/attributes (allowing `__file__` only in `PLUGIN_ROOT` test expressions), blocks filesystem read/write methods, blocks test fixtures, enforces `@tool` placement at module top level in `plugin.<slug>.*`, and rejects top-level arbitrary calls on import.
+   - Checks both plugin and test sources against strict import allowlists (`ALLOWED_PLUGIN_IMPORT_ROOTS`, `ALLOWED_PLUGIN_EXACT_FROM` — e.g., `typing` without `get_type_hints`, no `asyncio` imports allowed in generated plugins while pure `async def` tools remain supported, and no `pytest` import in generated tests).
+   - Blocks dunder identifiers/subscripts/attributes (allowing `__file__` only in `PLUGIN_ROOT` test expressions), blocks coroutine/generator/frame/code introspection attributes (`cr_frame`, `gi_frame`, `ag_frame`, `f_builtins`, `f_globals`, `tb_frame`, `co_code`, etc.), blocks re-exported stdlib module leaks (`statistics.sys`, `collections._sys`, `dataclasses.inspect`, `json.codecs`, and private `_`-prefixed `from` imports), blocks filesystem read/write methods, blocks test fixtures, enforces `@tool` placement at module top level in `plugin.<slug>.*`, and rejects top-level arbitrary calls on import.
 4. **Stripped-Env & Timeout-Bounded Verification (`tools.py`)**
    - `pytest` runs via `_build_sanitized_subprocess_env()` with API keys (`ZHIPU_API_KEY`, `OPENAI_API_KEY`, `CORTENSOR_API_KEY`, etc.) omitted and `TimeoutExpired` handled cleanly.
    - Stage 3 async smoke execution enforces `asyncio.wait_for(..., timeout=15.0)` and converts `TimeoutError` into a structured `activation_failed` outcome instead of an unhandled crash.
