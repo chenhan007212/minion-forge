@@ -1,18 +1,20 @@
 # Release History
 
-## v0.3.0 (2026-12-03)
-Security, truthfulness, verification integrity, and privacy hardening release prior to Hackathon submission.
+## v0.3.1 (2026-12-03)
+Round-2 red-team security hardening, deterministic test harness isolation, PR `#940` `parse_args` boundary fix, and documentation truthfulness sweep.
 
 ### Highlights
-- **Strict AST Allowlist Guard for Both Plugin & Test Code (`safety.py`)**: Replaced blacklist checks with explicit import/call/attribute allowlists (`inspect_generated_plugin_source` and `inspect_generated_test_source`), blocking `from os import system`, alias imports (`import os as o`), `getattr`/`eval`/`exec`, dunder attributes, `Path.write_text`/`open` writes, and non-compliant `Plugin`/`REGISTRAR` wiring. Explicitly documented as a static pre-check (not an OS container sandbox).
-- **True Pre-Write Approval Gate & Interactive CLI Approval (`workflow.py`, `cli.py`)**: Candidate bundles stage in memory after static AST pass and require Stage 1B `ALLOW` **before** disk writes, `pytest`, Stage 2, or Stage 3 run (`--interactive-approve` added for terminal human sign-off; `deny_all` halts immediately). Offline `echo` events are explicitly marked `"synthetic": true`.
-- **Stripped-Env & Timeout-Safe Pytest (`tools.py`)**: `run_plugin_tests_impl` strips API keys/sensitive environment variables before spawning `pytest` and returns structured `timed_out: true` failures on `subprocess.TimeoutExpired`.
-- **Real Stage 2 Verifier Subagent Tool Execution (`workflow.py`)**: Stage 2 runs `check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests`, and `probe_permission_boundary` (`DENY`) directly through `subagent()` + `tool_audit_sink`, never copying Stage 1 verification state; Stage 3 now stamps `provenance.verified = true` only after live activation passes.
-- **Re-Verified Live `v0.3.0` End-to-End Trace (`runs/sample_trace.json`)**: `forge-66282108c2` (`live` / `glm-4-flash`) authored `cortensor_node_health` (`llm_dynamic`), self-healed missing `import math` on Attempt 2 (`2 passed in 2.05s`), ran all 3 real Stage 2 verifier tools + real `DENY` on `probe_permission_boundary`, and live-activated `plugin.cortensor_node_health.check_latency` (`{"status": "healthy", "p95": 520.0}`).
-- **Path & Secret Redaction (`config.py`)**: Added `redact_paths()` (`<WORKSPACE>`, `<TEMP>`, `<HOME>`, `<RUN_DIR>`) alongside `redact_secrets()` across all traces and refreshed `runs/audit_report.json` (`10/10 PASS`, `summary` metrics added); gitignored per-run `runs/forge-*.json` artifacts.
-- **CSRF-Hardened Web Studio (`ui/server.py`, `ui/index.html`)**: Added local `Origin`/`Host` validation, `X-MinionForge-Token` CSRF protection, `Content-Type: application/json` checks (`415`), single-flight `forge_lock` (`409 Conflict`), safe `echo` default, and `live` confirmation modal.
-- **Submission & CI Readiness**: Added `.github/workflows/ci.yml` (`ubuntu-latest` + `windows-latest`, Python `3.11` & `3.13`), `LICENSE.md`, updated `PROJECTS.yml` with `tags`, pinned `openminion>=0.1.25,<0.2.0` in `pyproject.toml`, and expanded tests (`10 passed` in `tests/test_minion_forge.py`).
-- **Hardened Upstream PR `#940` (`patches/openminion_pr_940.patch`)**: Extended terminal boundary to wrap bare `_run_no_handler` and `--jsonl` error exits, honored `PYTHONUTF8=0`, made `ensure_ascii=True` JSON fallback atomic before stream writes, updated `CHANGELOG.md`, and expanded upstream tests (`6 passed`).
+- **Stopped Executing LLM-Authored `test_code` (`tools.py`, `workflow.py`)**: Dynamic builds now store LLM test suggestions strictly as non-executable review text (`llm_suggested_tests.py.txt`) and run `pytest` exclusively on MinionForge's deterministic contract harness (`# MINIONFORGE_TRUSTED_TEST_HARNESS`). `run_plugin_tests_impl` refuses untrusted `test_*.py` files by default (`allow_untrusted_tests=False` -> `returncode=-2`).
+- **Hardened Best-Effort AST Pre-Check (`safety.py`)**: Blocked `__builtins__[...]` dunder names/subscripts (`__file__` allowed in tests only), replaced blanket `typing` / `pytest` imports with exact `typing` symbol allowlists (blocking `typing.get_type_hints` and `pytest.importorskip`), restricted `Path(...)` in tests to `Path(__file__)`, blocked `read_text`/`read_bytes`/`read`/`glob`/`exists`/fixtures on `test_*`, and disallowed arbitrary module-level calls on import. Explicitly documented as bypassable static pre-check (not an OS security boundary).
+- **Verified Live `--interactive-approve` Gate (`workflow.py`, `cli.py`)**: Added `attempt` field to `approval_events`, clean `EOFError` cancellation (`approval_cancelled_eof`, CLI exit `2`), double-prompt prevention in `echo`, `author_turn_closure` + `verification_note` fields, and live sequential verification of both `--interactive-approve` deny (`DENY_FILES_COUNT=0`) and allow (`forge-db8eeeea3a`, `llm_dynamic`, Attempt 2 repaired `import math`, `completed`).
+- **Web Studio & CI Robustness (`ui/server.py`, `ui/index.html`, `ci.yml`, `requirements.txt`)**: Added `411` missing `Content-Length`, `400` non-object JSON & `goal > 2000` checks, `500` structured `/api/audit` read error, `master` branch trigger in `ci.yml`, and `openminion>=0.1.25,<0.2.0` parity in `requirements.txt`.
+- **Hardened Upstream PR `#940` (`patches/openminion_pr_940.patch`)**: Moved `_process_terminal_output_boundary` to also cover `parser.parse_args(argv)` and `--add-dir` errors via `_argv_requests_machine_output(argv)`, caught `AttributeError` on `.reconfigure`, expanded `test_terminal_output_encoding.py` (`8 passed` total, `git apply --check` clean).
+- **Audit & Truthfulness Alignment (`scripts/audit_building_blocks.py`, docs)**: Dynamically computed `OBS-LLM-CALL-AMPLIFICATION` measured wall times (`27.3s hybrid / 29.0s native`), corrected `checksum-stamped`, `ToolRegistry lookup + direct handler smoke invocation`, `no partial writes on standard io.TextIOWrapper streams`, safe `git archive` submission steps, and `10 passed` unit tests.
+
+---
+
+## v0.3.0 (2026-12-03)
+Pre-submission hardening introducing pre-write approval gating, real Stage 2 verifier execution, stripped-env pytest, CSRF guards, path redaction, and CI config.
 
 ---
 

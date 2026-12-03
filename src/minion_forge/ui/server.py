@@ -1,4 +1,4 @@
-"""Zero-dependency HTTP server for the MinionForge v0.3.0 Web Studio."""
+"""Zero-dependency HTTP server for the MinionForge v0.3.1 Web Studio."""
 
 from __future__ import annotations
 
@@ -114,7 +114,14 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/audit":
             if self.audit_path.exists():
-                data = json.loads(self.audit_path.read_text(encoding="utf-8"))
+                try:
+                    data = json.loads(self.audit_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"error": "Failed to read audit report"},
+                    )
+                    return
                 self._send_json(HTTPStatus.OK, data)
             else:
                 self._send_json(HTTPStatus.OK, {"blocks": [], "findings": []})
@@ -166,8 +173,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "Missing or invalid X-MinionForge-Token"})
             return
 
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None or not str(raw_len).strip():
+            self._send_json(HTTPStatus.LENGTH_REQUIRED, {"error": "Content-Length header is required"})
+            return
         try:
-            length = int(self.headers.get("Content-Length", "0") or "0")
+            length = int(str(raw_len).strip())
         except ValueError:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length header"})
             return
@@ -182,9 +193,16 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
             return
 
+        if not isinstance(body, dict):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "JSON body must be an object"})
+            return
+
         goal = str(body.get("goal") or "").strip()
         if not goal:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "'goal' is required"})
+            return
+        if len(goal) > 2000:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "'goal' exceeds 2000 character limit"})
             return
 
         mode = str(body.get("mode") or "echo").strip().lower()

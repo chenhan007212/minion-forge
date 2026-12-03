@@ -1,8 +1,8 @@
-"""AST allowlist static guard & OpenMinion 0.1 plugin contract linter for MinionForge.
+"""Best-effort AST allowlist static pre-check & OpenMinion 0.1 contract linter for MinionForge.
 
-NOTE: AST static analysis is a defense-in-depth pre-check to catch unsafe or
-malformed LLM-generated modules before approval and execution. It is NOT an OS
-or container sandbox.
+NOTE: AST static analysis is a best-effort static pre-check to catch unsafe or
+malformed generated modules before approval and execution. It is bypassable in
+CPython and is NOT an OS or container security boundary.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ ALLOWED_PLUGIN_IMPORT_ROOTS = frozenset(
         "collections",
         "json",
         "re",
-        "typing",
         "datetime",
         "functools",
         "itertools",
@@ -26,7 +25,22 @@ ALLOWED_PLUGIN_IMPORT_ROOTS = frozenset(
     }
 )
 
+_ALLOWED_TYPING_EXPORTS = frozenset(
+    {
+        "Any",
+        "Optional",
+        "Sequence",
+        "Mapping",
+        "Iterable",
+        "Union",
+        "Tuple",
+        "List",
+        "Dict",
+    }
+)
+
 ALLOWED_PLUGIN_EXACT_FROM: dict[str, frozenset[str]] = {
+    "typing": _ALLOWED_TYPING_EXPORTS,
     "openminion.tools": frozenset({"Plugin", "build_registrar", "tool"}),
 }
 
@@ -38,12 +52,11 @@ ALLOWED_TEST_IMPORT_ROOTS = frozenset(
         "collections",
         "json",
         "re",
-        "typing",
-        "pytest",
     }
 )
 
 ALLOWED_TEST_EXACT_FROM: dict[str, frozenset[str]] = {
+    "typing": _ALLOWED_TYPING_EXPORTS,
     "pathlib": frozenset({"Path"}),
     "openminion.services.runtime.plugins.discovery": frozenset(
         {
@@ -71,6 +84,8 @@ FORBIDDEN_CALL_NAMES = frozenset(
         "dir",
         "input",
         "memoryview",
+        "importorskip",
+        "get_type_hints",
     }
 )
 
@@ -80,6 +95,25 @@ FORBIDDEN_METHOD_NAMES = frozenset(
         "write_bytes",
         "write",
         "writelines",
+        "read_text",
+        "read_bytes",
+        "read",
+        "readline",
+        "readlines",
+        "glob",
+        "rglob",
+        "iterdir",
+        "walk",
+        "stat",
+        "lstat",
+        "exists",
+        "is_file",
+        "is_dir",
+        "home",
+        "cwd",
+        "expanduser",
+        "importorskip",
+        "get_type_hints",
         "unlink",
         "rmdir",
         "mkdir",
@@ -99,6 +133,10 @@ FORBIDDEN_METHOD_NAMES = frozenset(
         "open",
     }
 )
+
+
+def _is_dunder(name: str) -> bool:
+    return len(name) >= 4 and name.startswith("__") and name.endswith("__")
 
 
 def _is_tool_decorator(dec: ast.expr) -> tuple[bool, str | None]:
@@ -139,6 +177,30 @@ def _is_build_registrar_call(expr: ast.expr | None) -> bool:
     return isinstance(fn, ast.Attribute) and fn.attr == "build_registrar"
 
 
+def _is_allowed_plugin_root_expr(expr: ast.expr) -> bool:
+    """Allow only `Path(__file__).resolve().parent...` for module-level test PLUGIN_ROOT."""
+    cur: ast.expr = expr
+    while isinstance(cur, ast.Attribute) and cur.attr == "parent":
+        cur = cur.value
+    if (
+        isinstance(cur, ast.Call)
+        and isinstance(cur.func, ast.Attribute)
+        and cur.func.attr == "resolve"
+        and not cur.args
+        and not cur.keywords
+    ):
+        cur = cur.func.value
+    return (
+        isinstance(cur, ast.Call)
+        and isinstance(cur.func, ast.Name)
+        and cur.func.id == "Path"
+        and len(cur.args) == 1
+        and not cur.keywords
+        and isinstance(cur.args[0], ast.Name)
+        and cur.args[0].id == "__file__"
+    )
+
+
 def _inspect_ast_allowlist(
     tree: ast.AST,
     *,
@@ -146,7 +208,7 @@ def _inspect_ast_allowlist(
     allowed_exact_from: dict[str, frozenset[str]],
     role_label: str,
 ) -> list[str]:
-    """Enforce strict import allowlists and block dangerous reflection/filesystem AST nodes."""
+    """Enforce static import allowlists and block reflection/filesystem/dunder AST patterns."""
     errors: list[str] = []
 
     for node in ast.walk(tree):
@@ -180,8 +242,18 @@ def _inspect_ast_allowlist(
                 errors.append(
                     f"Disallowed import from '{mod}' in generated {role_label} (not in allowlist)."
                 )
+        elif isinstance(node, ast.Name):
+            if _is_dunder(node.id) and not (role_label == "test" and node.id == "__file__"):
+                errors.append(
+                    f"Forbidden dunder identifier '{node.id}' in generated {role_label}."
+                )
+        elif isinstance(node, ast.Subscript):
+            if isinstance(node.value, ast.Name) and _is_dunder(node.value.id):
+                errors.append(
+                    f"Forbidden subscript on dunder object '{node.value.id}[...]' in generated {role_label}."
+                )
         elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("__") and node.attr.endswith("__"):
+            if _is_dunder(node.attr):
                 errors.append(
                     f"Forbidden dunder attribute access '.{node.attr}' in generated {role_label}."
                 )
@@ -195,6 +267,16 @@ def _inspect_ast_allowlist(
                     errors.append(
                         f"Dynamic 3-arg type() class construction is forbidden in generated {role_label}."
                     )
+                elif role_label == "test" and node.func.id == "Path":
+                    if not (
+                        len(node.args) == 1
+                        and not node.keywords
+                        and isinstance(node.args[0], ast.Name)
+                        and node.args[0].id == "__file__"
+                    ):
+                        errors.append(
+                            "Path(...) in generated test is restricted to Path(__file__)."
+                        )
             elif isinstance(node.func, ast.Attribute):
                 if node.func.attr in FORBIDDEN_METHOD_NAMES:
                     errors.append(
@@ -205,7 +287,7 @@ def _inspect_ast_allowlist(
 
 
 def inspect_generated_plugin_source(code: str, *, plugin_slug: str) -> dict[str, Any]:
-    """Perform strict AST allowlist & OpenMinion contract-v1 verification on plugin code."""
+    """Perform best-effort static AST allowlist & OpenMinion contract-v1 verification on plugin code."""
     tool_names: list[str] = []
     plugin_classes: list[str] = []
     has_registrar = False
@@ -239,6 +321,10 @@ def inspect_generated_plugin_source(code: str, *, plugin_slug: str) -> dict[str,
     expected_prefix = f"plugin.{plugin_slug}."
 
     for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            continue
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in node.decorator_list:
                 is_tool, explicit_name = _is_tool_decorator(dec)
@@ -249,32 +335,46 @@ def inspect_generated_plugin_source(code: str, *, plugin_slug: str) -> dict[str,
                         errors.append(
                             f"@tool name '{resolved}' must stay in manifest namespace '{expected_prefix}*'."
                         )
-        elif isinstance(node, ast.ClassDef) and _is_plugin_class(node):
-            plugin_classes.append(node.name)
-            for item in node.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if item.name == "register_tools":
-                        errors.append(
-                            "Do not override Plugin.register_tools(); export module-level REGISTRAR = build_registrar(...) instead."
-                        )
-                    if any(_is_tool_decorator(dec)[0] for dec in item.decorator_list):
-                        errors.append(
-                            f"Found @tool decorator inside class '{node.name}'; move the @tool function to module top-level (no 'self' parameter) "
-                            f"and pass that function to REGISTRAR = build_registrar(<fn_name>.tool_family_spec(module_id='{plugin_slug}', min_scope_default='READ_ONLY'))."
-                        )
+        elif isinstance(node, ast.ClassDef):
+            if _is_plugin_class(node):
+                plugin_classes.append(node.name)
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        if item.name == "register_tools":
+                            errors.append(
+                                "Do not override Plugin.register_tools(); export module-level REGISTRAR = build_registrar(...) instead."
+                            )
+                        if any(_is_tool_decorator(dec)[0] for dec in item.decorator_list):
+                            errors.append(
+                                f"Found @tool decorator inside class '{node.name}'; move the @tool function to module top-level (no 'self' parameter) "
+                                f"and pass that function to REGISTRAR = build_registrar(<fn_name>.tool_family_spec(module_id='{plugin_slug}', min_scope_default='READ_ONLY'))."
+                            )
+            else:
+                errors.append(f"Unexpected top-level class '{node.name}' outside Plugin subclass.")
         elif isinstance(node, ast.Assign):
+            is_reg = False
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "REGISTRAR":
+                    is_reg = True
                     if _is_build_registrar_call(node.value):
                         has_registrar = True
                     else:
                         errors.append("REGISTRAR must be assigned the result of build_registrar(...).")
+            if not is_reg and any(isinstance(n, ast.Call) for n in ast.walk(node.value)):
+                errors.append("Top-level function calls in plugin assignments are forbidden (except REGISTRAR = build_registrar(...)).")
         elif isinstance(node, ast.AnnAssign):
-            if isinstance(node.target, ast.Name) and node.target.id == "REGISTRAR":
+            is_reg = isinstance(node.target, ast.Name) and node.target.id == "REGISTRAR"
+            if is_reg:
                 if _is_build_registrar_call(node.value):
                     has_registrar = True
                 else:
                     errors.append("REGISTRAR must be assigned the result of build_registrar(...).")
+            elif node.value is not None and any(isinstance(n, ast.Call) for n in ast.walk(node.value)):
+                errors.append("Top-level function calls in plugin assignments are forbidden.")
+        else:
+            errors.append(
+                f"Disallowed top-level statement '{type(node).__name__}' in generated plugin module."
+            )
 
     if len(plugin_classes) != 1:
         errors.append(
@@ -295,7 +395,7 @@ def inspect_generated_plugin_source(code: str, *, plugin_slug: str) -> dict[str,
 
 
 def inspect_generated_test_source(code: str, *, plugin_slug: str) -> dict[str, Any]:
-    """Perform strict AST allowlist verification on generated pytest code before execution."""
+    """Perform best-effort static AST allowlist verification on generated pytest source."""
     if not code or not code.strip():
         return {
             "safe": False,
@@ -318,11 +418,48 @@ def inspect_generated_test_source(code: str, *, plugin_slug: str) -> dict[str, A
         allowed_exact_from=ALLOWED_TEST_EXACT_FROM,
         role_label="test",
     )
-    test_functions = [
-        node.name
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
-    ]
+    test_functions: list[str] = []
+
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test_"):
+                test_functions.append(node.name)
+                has_params = bool(
+                    node.args.args
+                    or node.args.posonlyargs
+                    or node.args.kwonlyargs
+                    or node.args.vararg
+                    or node.args.kwarg
+                )
+                if has_params:
+                    errors.append(
+                        f"Test function '{node.name}' must not declare fixture or parameter arguments."
+                    )
+            continue
+        if isinstance(node, ast.Assign):
+            is_plugin_root = (
+                len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "PLUGIN_ROOT"
+                and _is_allowed_plugin_root_expr(node.value)
+            )
+            if not is_plugin_root and any(isinstance(n, ast.Call) for n in ast.walk(node.value)):
+                errors.append(
+                    "Top-level function calls in test module assignments are forbidden (except PLUGIN_ROOT = Path(__file__).resolve()...)."
+                )
+            continue
+        if isinstance(node, ast.AnnAssign):
+            if node.value is not None and any(isinstance(n, ast.Call) for n in ast.walk(node.value)):
+                errors.append("Top-level function calls in test module assignments are forbidden.")
+            continue
+        errors.append(
+            f"Disallowed top-level statement '{type(node).__name__}' in generated test module."
+        )
+
     if not test_functions:
         errors.append("Expected at least 1 top-level `test_*` function in generated test code.")
 

@@ -70,11 +70,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"minion-forge: forge failed: {exc}", file=sys.stderr)
             return 1
 
+        if artifacts.trace.get("status") == "approval_cancelled_eof":
+            print("minion-forge: approval cancelled (EOF)", file=sys.stderr)
+            return 2
+
         print(
             json.dumps(
                 {
                     "run_id": artifacts.run_id,
-                    "version": artifacts.trace.get("version", "0.3.0"),
+                    "version": artifacts.trace.get("version", "0.3.1"),
                     "status": artifacts.trace.get("status"),
                     "mode": artifacts.trace["settings"]["mode"],
                     "model": artifacts.trace["settings"]["model"],

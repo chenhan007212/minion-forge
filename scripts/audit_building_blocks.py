@@ -235,13 +235,18 @@ def run_audit() -> dict[str, Any]:
 
                 hybrid_calls = provider_details["live_hybrid"]["stats"].get("llm_calls", 0)
                 native_calls = provider_details["live_native"]["stats"].get("llm_calls", 0)
+                hybrid_wall_s = round(provider_details["live_hybrid"]["wall_ms"] / 1000.0, 1)
+                native_wall_s = round(provider_details["live_native"]["wall_ms"] / 1000.0, 1)
                 if hybrid_calls > 2 or native_calls > 2:
                     findings.append(
                         {
                             "id": "OBS-LLM-CALL-AMPLIFICATION",
                             "severity": "medium",
                             "tracked_upstream": False,
-                            "title": "Single tool-call turn triggers 8 LLM completions (~28-32s wall latency)",
+                            "title": (
+                                f"Single tool-call turn triggers {hybrid_calls} LLM completions "
+                                f"({hybrid_wall_s}s hybrid / {native_wall_s}s native in this run)"
+                            ),
                             "detail": (
                                 f"Simple 1-tool arithmetic turn executed {hybrid_calls} LLM calls under "
                                 f"tool_call_strategy='hybrid' and {native_calls} LLM calls under 'native'. "

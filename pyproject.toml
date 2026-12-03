@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "minion-forge"
-version = "0.3.0"
+version = "0.3.1"
 description = "OpenMinion 0.1 plugin & skill forge with permission-gated verification subagents and Web Studio"
 readme = "README.md"
 requires-python = ">=3.11"

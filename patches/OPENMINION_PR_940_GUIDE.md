@@ -8,15 +8,15 @@
 ## Summary of Changes (`patches/openminion_pr_940.patch`)
 
 1. **Process-owned interactive TTY boundary (`src/openminion/cli/main.py`)**:
-   - Adds `_has_explicit_operator_encoding()` (`PYTHONIOENCODING` non-empty, or `PYTHONUTF8` non-empty and not `"0"`).
-   - Wraps BOTH the bare `handler is None` interactive path (`_run_no_handler`) AND normal handler dispatch + error-exit reporting (`parser.exit`, `KeyboardInterrupt`, `_unexpected_error_exit`) inside `_process_terminal_output_boundary(owns_process=..., machine_output=...)`.
-   - Only sets temporary `errors="replace"` on `stdout`/`stderr` when `owns_process=True`, `machine_output=False` (`--json` and `--jsonl` unset), no explicit operator encoding is configured, `stream.isatty()` is `True`, `encoding` is non-UTF-8 (e.g. `cp936` / `cp1252`), and `errors == "strict"`. Restores `errors="strict"` in `finally`.
+   - Adds `_has_explicit_operator_encoding()` (`PYTHONIOENCODING` non-empty, or `PYTHONUTF8` non-empty and not `"0"`) and `_argv_requests_machine_output()` (pre-scans tokens before `"--"` for `--json`/`--jsonl`).
+   - Wraps argument parsing (`parser.parse_args(argv)` + `--add-dir` validation), the bare `handler is None` interactive path (`_run_no_handler`), AND normal handler dispatch + error-exit reporting (`parser.exit`, `KeyboardInterrupt`, `_unexpected_error_exit`) inside `_process_terminal_output_boundary(owns_process=..., machine_output=...)`.
+   - Only sets temporary `errors="replace"` on `stdout`/`stderr` when `owns_process=True`, `machine_output=False` (`--json` and `--jsonl` unset), no explicit operator encoding is configured, `stream.isatty()` is `True`, `encoding` is non-UTF-8 (e.g. `cp936` / `cp1252`), and `errors == "strict"`. Degrades gracefully if `.reconfigure` is missing or raises `AttributeError`, and restores `errors="strict"` in `finally`.
    - Updates `_unexpected_error_exit` so `--jsonl` failures emit valid single-line JSON without falling back to human prose.
 2. **Pre-encoded lossless JSON fallback (`src/openminion/cli/presentation/json_output.py`)**:
-   - In `print_json_payload`, encodes the rendered JSON string against `target.encoding` in memory first when `ensure_ascii=False`. On `UnicodeEncodeError`, re-renders with `ensure_ascii=True` **before** writing any bytes to `target`, preventing partial-write JSON corruption.
-3. **Changelog & Focused Unit Tests (`CHANGELOG.md`, `tests/cli/test_terminal_output_encoding.py`)**:
+   - In `print_json_payload`, encodes the rendered JSON string against `target.encoding` in memory first when `ensure_ascii=False`. On `UnicodeEncodeError`, re-renders with `ensure_ascii=True` **before** writing any bytes to `target`, preventing partial-write JSON corruption on standard `io.TextIOWrapper` streams (custom stream implementations that write mid-flush are outside standard wrapper scope).
+3. **Changelog & Focused Tests (`CHANGELOG.md`, `tests/cli/test_terminal_output_encoding.py`)**:
    - Adds an `Unreleased` changelog bullet (`Refs #940`).
-   - Adds 5 new unit tests (+1 existing CLI contract test = **`6 passed in 4.08s`**) covering: `cp936`/`cp1252` TTY replacement on `stdout` + `stderr`, strict preservation on non-TTY pipes and `owns_process=False` embedded calls, `PYTHONIOENCODING` / `PYTHONUTF8=1` / `PYTHONUTF8=0` handling, bare `_run_no_handler` + error-exit + `--jsonl` error output, and atomic lossless JSON fallback on `cp936`.
+   - Adds **7 unit + integration tests** (+1 existing CLI contract test = **`8 passed`**) covering: `cp936`/`cp1252` TTY replacement on `stdout` + `stderr`, strict preservation on non-TTY pipes and `owns_process=False` embedded calls, mixed streams (`stdout` TTY + `stderr` pipe), `PYTHONIOENCODING` / `PYTHONUTF8=1` / `PYTHONUTF8=0`, `parse_args` invalid-choice emoji + bare `_run_no_handler` + error-exit + `--jsonl` error output, missing/`AttributeError` `.reconfigure` streams, lossless `cp936` JSON fallback, and real `subprocess` `python -m openminion --no-interactive version --json` invocation.
 
 ## Scope & Non-Goals Matrix
 
@@ -37,4 +37,4 @@
    git remote add fork https://github.com/chenhan007212/openminion.git
    git push -u fork fix/windows-console-encoding-940
    ```
-4. Open the PR with the **Scope & Non-Goals** table above and paste the test output (`6 passed` across `test_terminal_output_encoding.py` and `test_cli_main_signature_contract.py`).
+4. Open the PR with the **Scope & Non-Goals** table above and paste the test output (`8 passed` across `test_terminal_output_encoding.py` and `test_cli_main_signature_contract.py`).

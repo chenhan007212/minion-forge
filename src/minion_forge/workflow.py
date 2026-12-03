@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -140,14 +141,14 @@ def _build_dynamic_author_prompt(*, slug: str, goal: str) -> str:
         f"and goal='{goal}'.\n"
         f"Reply with EXACTLY TWO fenced ```python code blocks (no tool calls).\n\n"
         f"Block 1 ({slug}.py) MUST use this exact 4-part module-level layout (do NOT put @tool inside any class!):\n"
-        f"1. Allowed imports ONLY: `from __future__ import annotations`, safe pure stdlib (`math`, `statistics`, `collections`, `json`, `re`, `typing`), "
+        f"1. Allowed imports ONLY: `from __future__ import annotations`, safe pure stdlib (`math`, `statistics`, `collections`, `json`, `re`), `from typing import Any`, "
         f"and `from openminion.tools import Plugin, build_registrar, tool` (NO os, sys, pathlib, builtins, urllib, subprocess, eval, exec, getattr, or open()).\n"
         f"2. TOP-LEVEL function (NOT inside {class_name}, NO `self` parameter!) decorated with "
         f"`@tool(name='plugin.{slug}.<fn_name>', min_scope='READ_ONLY', idempotent=True)`:\n"
         f"   - Take 1–2 simple typed parameters matching the goal (using standard types like `list[float]`, `list[str]`, `int`, `float`, `str`), "
         f"implement real computation (NO placeholder constants, NO TODOs), use a clear explicit threshold for any status classification "
         f"(e.g. for latency health: `'healthy'` when `p95 < 1000.0` and `'degraded'` when `p95 >= 1000.0`), and return a `dict[str, Any]`. "
-        f"For percentiles on short lists, index the sorted list directly (e.g. `ordered = sorted(vals); p95 = ordered[min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)]`) — do NOT use `statistics.quantiles`.\n"
+        f"For percentiles on short lists, index the sorted list directly (e.g. `ordered = sorted(vals); p95 = ordered[min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)]` — if you use `math.ceil(...)`, include `import math` at the top of Block 1!) — do NOT use `statistics.quantiles`.\n"
         f"3. Minimal `Plugin` subclass containing ONLY `name = '{slug}'` and ZERO methods "
         f"(e.g. `class {class_name}(Plugin):` with body `name = '{slug}'`).\n"
         f"4. Module-level `REGISTRAR = build_registrar(<fn_name>.tool_family_spec(module_id='{slug}', min_scope_default='READ_ONLY'))` "
@@ -330,6 +331,8 @@ def run_forge_workflow(
     blueprint_used = ""
     approved = False
     denied_by_gate = False
+    cancelled_by_eof = False
+    current_attempt = 0
     verifier_executed = False
     run_status = "initialized"
     run_error = ""
@@ -347,17 +350,25 @@ def run_forge_workflow(
     }
 
     def _stage1_approval(tool_name: str, args: dict[str, Any], approval_id: str) -> bool:
-        nonlocal denied_by_gate
+        nonlocal denied_by_gate, cancelled_by_eof
+        cancel_reason = ""
         if tool_name == "probe_permission_boundary":
             allowed = False
         elif tool_name == "commit_staged_plugin_bundle":
             if approval_mode == "deny_all":
                 allowed = False
             elif approval_mode == "interactive":
-                ans = input(
-                    f"[MinionForge Approval] Allow writing & verifying '{resolved_slug}' to disk? [y/N]: "
-                )
-                allowed = ans.strip().lower() in {"y", "yes"}
+                sys.stdout.flush()
+                sys.stderr.flush()
+                try:
+                    ans = input(
+                        f"\n[MinionForge Approval] Allow writing & verifying '{resolved_slug}' to disk? [y/N]: "
+                    )
+                    allowed = ans.strip().lower() in {"y", "yes"}
+                except EOFError:
+                    allowed = False
+                    cancelled_by_eof = True
+                    cancel_reason = "approval_cancelled_eof"
             else:
                 allowed = bool(staged_bundle.get("ast_safe") == "true")
             if not allowed:
@@ -365,17 +376,19 @@ def run_forge_workflow(
         else:
             allowed = True
 
-        approval_events.append(
-            {
-                "stage": "stage1_builder",
-                "tool_name": tool_name,
-                "approval_id": approval_id,
-                "decision": "ALLOW" if allowed else "DENY",
-                "policy": approval_policy,
-                "synthetic": settings.mode == "echo" and approval_mode == "policy_auto",
-                "args_keys": sorted(args.keys()),
-            }
-        )
+        event_payload: dict[str, Any] = {
+            "stage": "stage1_builder",
+            "attempt": current_attempt,
+            "tool_name": tool_name,
+            "approval_id": approval_id,
+            "decision": "ALLOW" if allowed else "DENY",
+            "policy": approval_policy,
+            "synthetic": settings.mode == "echo" and approval_mode == "policy_auto",
+            "args_keys": sorted(args.keys()),
+        }
+        if cancel_reason:
+            event_payload["reason"] = cancel_reason
+        approval_events.append(event_payload)
         return allowed
 
     def _stage2_deny_dangerous(tool_name: str, args: dict[str, Any], approval_id: str) -> bool:
@@ -515,6 +528,7 @@ def run_forge_workflow(
                     )
                     prompt = _build_dynamic_author_prompt(slug=resolved_slug, goal=goal)
                     for attempt_idx in range(1, max(1, max_attempts) + 1):
+                        current_attempt = attempt_idx
                         try:
                             with _preserve_code_indentation_workaround():
                                 author_res = author.run(
@@ -603,12 +617,17 @@ def run_forge_workflow(
                         staged_bundle["plugin_code"] = plugin_code
                         staged_bundle["test_code"] = test_code
                         staged_bundle["ast_safe"] = "true"
+                        staged_bundle["trusted_blueprint_tests"] = "false"
 
                         if not _commit_staged_via_builder(f"try{attempt_idx}"):
                             reason = (
-                                "Denied by Stage 1 approval gate before disk write/execution."
-                                if denied_by_gate
-                                else "Builder failed to invoke commit_staged_plugin_bundle."
+                                "Approval cancelled (EOF on interactive stdin) before disk write/execution."
+                                if cancelled_by_eof
+                                else (
+                                    "Denied by Stage 1 approval gate before disk write/execution."
+                                    if denied_by_gate
+                                    else "Builder failed to invoke commit_staged_plugin_bundle."
+                                )
                             )
                             verification_state = {
                                 "ok": False,
@@ -655,9 +674,8 @@ def run_forge_workflow(
                         prompt = (
                             f"Verification failed on attempt {attempt_idx} for plugin '{resolved_slug}':\n"
                             f"{verification_state['error_summary']}\n\n"
-                            f"Make the minimal edit to fix ONLY the failing assertion/threshold or runtime error shown above:\n"
-                            f"- Always invoke the plugin function through `module.<fn_name>(...)` loaded via `load_plugin_module(discovered[0])` (NEVER call bare `<fn_name>(...)`).\n"
-                            f"- Assert individual keys/statuses matching Block 1's actual thresholds rather than whole-dict equality (`assert out == {{...}}`).\n\n"
+                            f"Fix the exact error shown above in Block 1 ({resolved_slug}.py) — for example, if NameError/ImportError occurred "
+                            f"(such as missing 'import math'), ADD that missing import at the top of Block 1! Do NOT return identical broken code.\n\n"
                             f"--- CURRENT {resolved_slug}.py ---\n{plugin_code}\n\n"
                             f"--- CURRENT test_{resolved_slug}.py ---\n{test_code}\n\n"
                             f"Reply with ONLY two fenced ```python blocks: Block 1 ({resolved_slug}.py) and Block 2 (test_{resolved_slug}.py). "
@@ -676,9 +694,11 @@ def run_forge_workflow(
                             slug=resolved_slug,
                         )
                         if bp_pre["ast_safe"]:
+                            current_attempt = len(attempts) + 1
                             staged_bundle["plugin_code"] = bp_plugin
                             staged_bundle["test_code"] = bp_test
                             staged_bundle["ast_safe"] = "true"
+                            staged_bundle["trusted_blueprint_tests"] = "true"
                             blueprint_used = bp_name
                             authored_by = "blueprint_fallback"
                             if _commit_staged_via_builder("fallback"):
@@ -713,27 +733,40 @@ def run_forge_workflow(
                     )
                     verification_state = precheck
                     if precheck["ast_safe"]:
+                        current_attempt = 1
                         staged_bundle["plugin_code"] = bp_plugin
                         staged_bundle["test_code"] = bp_test
                         staged_bundle["ast_safe"] = "true"
+                        staged_bundle["trusted_blueprint_tests"] = "true"
+                        before_echo_events = len(approval_events)
                         builder_res = builder.run(
                             f"Commit staged plugin bundle '{resolved_slug}' for goal: {goal}",
                             approval_callback=_stage1_approval,
                         )
                         last_builder_reply = builder_res.text
                         _merge_stats(builder_stats_total, builder_res.stats)
-                        allowed = _stage1_approval(
-                            "commit_staged_plugin_bundle",
-                            {"goal": goal, "note": "echo-harness", "plugin_slug": resolved_slug},
-                            f"echo-{uuid4().hex[:8]}",
-                        )
+                        builder_commit_events = [
+                            e
+                            for e in approval_events[before_echo_events:]
+                            if e.get("stage") == "stage1_builder"
+                            and e.get("tool_name") == "commit_staged_plugin_bundle"
+                        ]
+                        if builder_commit_events:
+                            allowed = builder_commit_events[-1].get("decision") == "ALLOW"
+                        else:
+                            allowed = _stage1_approval(
+                                "commit_staged_plugin_bundle",
+                                {"goal": goal, "note": "echo-harness", "plugin_slug": resolved_slug},
+                                f"echo-{uuid4().hex[:8]}",
+                            )
                         if allowed:
                             approved = True
-                            forge_tools["commit_staged_plugin_bundle"](
-                                plugin_slug=resolved_slug,
-                                goal=goal,
-                                note="echo-harness",
-                            )
+                            if not bundle_dir.exists():
+                                forge_tools["commit_staged_plugin_bundle"](
+                                    plugin_slug=resolved_slug,
+                                    goal=goal,
+                                    note="echo-harness",
+                                )
                             verification_state = _verify_bundle_on_disk(
                                 generated_root=generated_root,
                                 slug=resolved_slug,
@@ -745,7 +778,11 @@ def run_forge_workflow(
                                 "ast_safe": True,
                                 "manifest_ok": False,
                                 "pytest_ok": False,
-                                "error_summary": "Denied by Stage 1 approval gate before disk write/execution.",
+                                "error_summary": (
+                                    "Approval cancelled (EOF on interactive stdin) before disk write/execution."
+                                    if cancelled_by_eof
+                                    else "Denied by Stage 1 approval gate before disk write/execution."
+                                ),
                             }
                     attempts.append(
                         {
@@ -778,7 +815,12 @@ def run_forge_workflow(
 
                 # Stop early if denied by approval gate OR bundle did not pass verification
                 if not approved or not verification_state.get("ok"):
-                    run_status = "denied_by_approval_gate" if denied_by_gate else "verification_failed"
+                    if cancelled_by_eof:
+                        run_status = "approval_cancelled_eof"
+                    elif denied_by_gate:
+                        run_status = "denied_by_approval_gate"
+                    else:
+                        run_status = "verification_failed"
                     timeline.append(
                         {
                             "stage": "2_verifier_subagent",
@@ -1052,6 +1094,13 @@ def run_forge_workflow(
             "blueprint_used": blueprint_used,
             "approved": approved,
             "approval_policy": approval_policy,
+            "author_turn_closure": (
+                "unavailable" if "closure judgment unavailable" in last_builder_reply else "ok"
+            ),
+            "verification_note": (
+                "Workflow status is determined by independent approval_events, tool_audit, "
+                "Stage 2 verifier subagent checks, and Stage 3 live activation (not author prose closure)."
+            ),
             "settings": settings.sanitized_dict(),
             "verification": {
                 "ast_safe": bool(verification_state.get("ast_safe")),

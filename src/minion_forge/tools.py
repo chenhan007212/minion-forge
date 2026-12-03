@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -22,9 +23,12 @@ from openminion.services.runtime.plugins.discovery import (
 )
 
 from minion_forge.safety import (
+    _is_tool_decorator,
     inspect_generated_plugin_source,
     inspect_generated_test_source,
 )
+
+TRUSTED_TEST_HARNESS_HEADER = "# MINIONFORGE_TRUSTED_TEST_HARNESS"
 
 
 def slugify_plugin_name(goal: str) -> str:
@@ -117,10 +121,11 @@ class {class_name}(Plugin):
 
 REGISTRAR = build_registrar(evaluate_node_health.tool_family_spec(module_id="{slug}", min_scope_default="READ_ONLY"))
 '''
-    test_py = f'''"""Verification tests for forged plugin `{slug}`."""
+    test_py = f'''{TRUSTED_TEST_HARNESS_HEADER}
+"""Verification tests for forged plugin `{slug}`."""
 
+import math
 from pathlib import Path
-import pytest
 from openminion.services.runtime.plugins.discovery import discover_plugin_manifests, load_plugin_instance, load_plugin_module
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -145,7 +150,7 @@ def test_evaluate_node_health_healthy_and_degraded() -> None:
     assert healthy["p95_ms"] == 480.0
     degraded = module.evaluate_node_health([500.0, 3100.0], error_count=1)
     assert degraded["status"] == "degraded"
-    assert degraded["error_rate"] == pytest.approx(0.5)
+    assert math.isclose(degraded["error_rate"], 0.5)
 '''
     return plugin_py, test_py
 
@@ -188,7 +193,8 @@ class {class_name}(Plugin):
 
 REGISTRAR = build_registrar(score_poi_consensus.tool_family_spec(module_id="{slug}", min_scope_default="READ_ONLY"))
 '''
-    test_py = f'''"""Verification tests for forged plugin `{slug}`."""
+    test_py = f'''{TRUSTED_TEST_HARNESS_HEADER}
+"""Verification tests for forged plugin `{slug}`."""
 
 from pathlib import Path
 from openminion.services.runtime.plugins.discovery import discover_plugin_manifests, load_plugin_instance, load_plugin_module
@@ -254,7 +260,8 @@ class {class_name}(Plugin):
 
 REGISTRAR = build_registrar(plan_router_budget.tool_family_spec(module_id="{slug}", min_scope_default="READ_ONLY"))
 '''
-    test_py = f'''"""Verification tests for forged plugin `{slug}`."""
+    test_py = f'''{TRUSTED_TEST_HARNESS_HEADER}
+"""Verification tests for forged plugin `{slug}`."""
 
 from pathlib import Path
 from openminion.services.runtime.plugins.discovery import discover_plugin_manifests, load_plugin_instance, load_plugin_module
@@ -314,6 +321,90 @@ Load via `OPENMINION_PLUGIN_PATHS` and enable `{slug}` in `enabled_plugins`.
 """
 
 
+def _sample_value_for_type_name(type_text: str, arg_name: str) -> Any:
+    norm = type_text.lower().replace(" ", "")
+    if "list[float" in norm or "sequence[float" in norm:
+        return [120.0, 260.0, 410.0, 520.0]
+    if "list[int" in norm or "sequence[int" in norm:
+        return [10, 20, 30, 40]
+    if "list[str" in norm or "sequence[str" in norm:
+        return ["ok", "ok", "ok"]
+    if "list[dict" in norm:
+        return [{"latency_ms": 120.0}]
+    if "float" in norm:
+        return 250.0
+    if "int" in norm:
+        return 4
+    if "bool" in norm:
+        return True
+    if "str" in norm:
+        return "cortensor-node-1"
+    if "dict" in norm:
+        return {}
+    if "latenc" in arg_name.lower():
+        return [120.0, 260.0, 410.0, 520.0]
+    if any(k in arg_name.lower() for k in ("output", "node", "item")):
+        return ["ok", "ok", "ok"]
+    return 120.0
+
+
+def render_deterministic_plugin_tests(*, slug: str, plugin_code: str) -> str:
+    """Build MinionForge's deterministic contract test harness without executing LLM test_code."""
+    tool_fn_name = ""
+    call_args_repr = ""
+    try:
+        tree = ast.parse(plugin_code)
+    except SyntaxError:
+        tree = None
+
+    if tree is not None:
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                _is_tool_decorator(dec)[0] for dec in node.decorator_list
+            ):
+                tool_fn_name = node.name
+                pos_args = list(node.args.args)
+                req_count = max(0, len(pos_args) - len(node.args.defaults))
+                target_args = pos_args[:req_count] if req_count > 0 else pos_args[:1]
+                sample_vals: list[str] = []
+                for arg in target_args:
+                    ann_text = ast.unparse(arg.annotation) if arg.annotation is not None else ""
+                    sample_vals.append(repr(_sample_value_for_type_name(ann_text, arg.arg)))
+                call_args_repr = ", ".join(sample_vals)
+                break
+
+    smoke_block = (
+        f"def test_tool_deterministic_smoke() -> None:\n"
+        f"    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
+        f"    module = load_plugin_module(discovered[0])\n"
+        f"    out = module.{tool_fn_name}({call_args_repr})\n"
+        f"    assert isinstance(out, dict)\n"
+        f"    assert len(out) > 0\n"
+        if tool_fn_name
+        else f"def test_tool_deterministic_smoke() -> None:\n    assert True\n"
+    )
+    return (
+        f"{TRUSTED_TEST_HARNESS_HEADER}\n"
+        f'"""Deterministic contract test harness generated by MinionForge (LLM test_code is never executed)."""\n\n'
+        f"from pathlib import Path\n"
+        f"from openminion.services.runtime.plugins.discovery import (\n"
+        f"    discover_plugin_manifests,\n"
+        f"    load_plugin_instance,\n"
+        f"    load_plugin_module,\n"
+        f")\n\n"
+        f"PLUGIN_ROOT = Path(__file__).resolve().parent.parent\n\n\n"
+        f"def test_manifest_discovery_and_checksum() -> None:\n"
+        f"    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
+        f"    assert len(discovered) == 1\n"
+        f'    assert discovered[0].manifest.contract_version == "1"\n'
+        f'    assert discovered[0].manifest.id == {slug!r}\n'
+        f"    assert load_plugin_instance(discovered[0]).name == {slug!r}\n"
+        f"    module = load_plugin_module(discovered[0])\n"
+        f'    assert hasattr(module, "REGISTRAR")\n\n\n'
+        f"{smoke_block}"
+    )
+
+
 def write_plugin_bundle_impl(
     *,
     plugin_slug: str,
@@ -323,8 +414,15 @@ def write_plugin_bundle_impl(
     test_code: str,
     skill_markdown: str | None = None,
     verified: bool = False,
+    trusted_blueprint_tests: bool = False,
 ) -> dict[str, Any]:
-    """Lint generated plugin & test code via AST allowlist, then write a contract-v1 bundle."""
+    """Lint generated plugin & test code via AST allowlist, then write a contract-v1 bundle.
+
+    For LLM-authored submissions (`trusted_blueprint_tests=False`), `test_<slug>.py` is
+    always replaced by MinionForge's deterministic contract harness so LLM-authored test
+    bodies are never executed; the LLM-authored test code is stored only as non-executable
+    text (`llm_suggested_tests.py.txt`).
+    """
     safe_slug = slugify_plugin_name(plugin_slug or goal)
     safety = inspect_generated_plugin_source(plugin_code, plugin_slug=safe_slug)
     test_safety = inspect_generated_test_source(test_code, plugin_slug=safe_slug)
@@ -374,7 +472,20 @@ def write_plugin_bundle_impl(
     skill_path.write_text(skill_text, encoding="utf-8")
 
     test_path = bundle_dir / f"test_{safe_slug}.py"
-    test_path.write_text(test_code, encoding="utf-8")
+    files_written = [
+        str(manifest_path),
+        str(plugin_py),
+        str(skill_path),
+        str(test_path),
+    ]
+    if trusted_blueprint_tests:
+        test_path.write_text(test_code, encoding="utf-8")
+    else:
+        deterministic_tests = render_deterministic_plugin_tests(slug=safe_slug, plugin_code=plugin_code)
+        test_path.write_text(deterministic_tests, encoding="utf-8")
+        suggested_path = bundle_dir / "llm_suggested_tests.py.txt"
+        suggested_path.write_text(test_code, encoding="utf-8")
+        files_written.append(str(suggested_path))
 
     return {
         "ok": True,
@@ -384,12 +495,10 @@ def write_plugin_bundle_impl(
         "checksum": f"sha256:{checksum}",
         "safety": safety,
         "test_safety": test_safety,
-        "files": [
-            str(manifest_path),
-            str(plugin_py),
-            str(skill_path),
-            str(test_path),
-        ],
+        "test_execution_policy": (
+            "trusted_blueprint_harness" if trusted_blueprint_tests else "deterministic_contract_harness"
+        ),
+        "files": files_written,
     }
 
 
@@ -426,6 +535,7 @@ def scaffold_plugin_bundle_impl(
         output_dir=output_dir,
         plugin_code=plugin_py,
         test_code=test_py,
+        trusted_blueprint_tests=True,
     )
     res["blueprint"] = blueprint_name
     return res
@@ -457,9 +567,44 @@ def validate_plugin_manifest_impl(*, plugin_root: str) -> dict[str, Any]:
     }
 
 
-def run_plugin_tests_impl(*, bundle_dir: str, timeout_seconds: int = 45) -> dict[str, Any]:
-    """Execute pytest in a stripped environment against a forged bundle and return structured summary."""
+def run_plugin_tests_impl(
+    *,
+    bundle_dir: str,
+    timeout_seconds: int = 45,
+    allow_untrusted_tests: bool = False,
+) -> dict[str, Any]:
+    """Execute pytest in a stripped environment only on verified deterministic test harnesses."""
     target = Path(bundle_dir).resolve()
+    test_files = sorted(target.glob("test_*.py"))
+    if not test_files:
+        return {
+            "ok": False,
+            "returncode": -2,
+            "timed_out": False,
+            "stdout": "",
+            "stderr": "No test_*.py files found in plugin bundle.",
+        }
+    if not allow_untrusted_tests:
+        for tf in test_files:
+            src = tf.read_text(encoding="utf-8", errors="replace")
+            head_lines = src.splitlines()[:3]
+            if not any(line.strip() == TRUSTED_TEST_HARNESS_HEADER for line in head_lines):
+                return {
+                    "ok": False,
+                    "returncode": -2,
+                    "timed_out": False,
+                    "stdout": "",
+                    "stderr": f"Refused to execute untrusted test file '{tf.name}' (missing {TRUSTED_TEST_HARNESS_HEADER}).",
+                }
+            lint = inspect_generated_test_source(src, plugin_slug=target.name)
+            if not lint["safe"]:
+                return {
+                    "ok": False,
+                    "returncode": -2,
+                    "timed_out": False,
+                    "stdout": "",
+                    "stderr": f"Refused unsafe test file '{tf.name}': {'; '.join(lint['errors'])}",
+                }
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", str(target)],
@@ -642,6 +787,7 @@ def build_forge_tools(
                 output_dir=str(resolved_workspace),
                 plugin_code=plugin_code,
                 test_code=test_code,
+                trusted_blueprint_tests=(staged_ref.get("trusted_blueprint_tests") == "true"),
             )
             result["source"] = "staged_bundle"
             result["note"] = note

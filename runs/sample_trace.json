@@ -1,9 +1,9 @@
 {
-  "run_id": "forge-66282108c2",
-  "version": "0.3.0",
+  "run_id": "forge-db8eeeea3a",
+  "version": "0.3.1",
   "openminion_version": "0.1.25",
-  "created_at_utc": "2026-12-03T12:27:56Z",
-  "total_duration_ms": 278939,
+  "created_at_utc": "2026-12-03T14:36:51Z",
+  "total_duration_ms": 313052,
   "status": "completed",
   "error": "",
   "goal": "Build a Cortensor node health and p95 latency monitor plugin",
@@ -11,7 +11,9 @@
   "authored_by": "llm_dynamic",
   "blueprint_used": "",
   "approved": true,
-  "approval_policy": "policy_auto",
+  "approval_policy": "interactive",
+  "author_turn_closure": "ok",
+  "verification_note": "Workflow status is determined by independent approval_events, tool_audit, Stage 2 verifier subagent checks, and Stage 3 live activation (not author prose closure).",
   "settings": {
     "mode": "live",
     "provider": "openai",
@@ -24,7 +26,7 @@
     "ast_safe": true,
     "manifest_ok": true,
     "pytest_ok": true,
-    "pytest_stdout": "..                                                                       [100%]\n2 passed in 2.05s",
+    "pytest_stdout": "..                                                                       [100%]\n2 passed in 2.01s",
     "verifier_executed": true,
     "live_plugin_loaded": true,
     "permission_deny_enforced": true
@@ -37,7 +39,7 @@
       "ast_safe": true,
       "manifest_ok": true,
       "pytest_ok": false,
-      "error_summary": "Pytest failed:\n_ _ _ _ _ _ _ _ _\n\nlatencies = [50.0, 50.0, 50.0]\n\n    @tool(name='plugin.cortensor_node_health.check_latency', min_scope='READ_ONLY', idempotent=True)\n    def check_latency(latencies: list[float]) -> dict[str, Any]:\n        if not latencies:\n            return {\"status\": \"invalid_input\", \"message\": \"No latencies provided\"}\n    \n        ordered = sorted(latencies)\n>       p95_index = min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)\n                                          ^^^^\nE       NameError: name 'math' is not defined. Did you forget to import 'math'?\n\ncortensor_node_health.py:10: NameError\n=========================== short test summary info ===========================\nFAILED test_cortensor_node_health.py::test_check_latency - NameError: name 'm...\n1 failed, 1 passed in 2.44s"
+      "error_summary": "Pytest failed:\nncies = [120.0, 260.0, 410.0, 520.0]\n\n    @tool(name='plugin.cortensor_node_health.calculate_health', min_scope='READ_ONLY', idempotent=True)\n    def calculate_health(latencies: list[float]) -> dict[str, Any]:\n        if not latencies:\n            return {'error': 'No latencies provided'}\n    \n        sorted_latencies = sorted(latencies)\n>       p95_index = min(len(sorted_latencies) - 1, math.ceil(0.95 * len(sorted_latencies)) - 1)\n                                                   ^^^^\nE       NameError: name 'math' is not defined. Did you forget to import 'math'?\n\ncortensor_node_health.py:11: NameError\n=========================== short test summary info ===========================\nFAILED test_cortensor_node_health.py::test_tool_deterministic_smoke - NameErr...\n1 failed, 1 passed in 2.53s"
     },
     {
       "attempt": 2,
@@ -57,9 +59,9 @@
       "cortensor_node_health"
     ],
     "registered_tool_names": [
-      "plugin.cortensor_node_health.check_latency"
+      "plugin.cortensor_node_health.calculate_health"
     ],
-    "smoke_tool": "plugin.cortensor_node_health.check_latency",
+    "smoke_tool": "plugin.cortensor_node_health.calculate_health",
     "smoke_input": {
       "latencies": [
         120.0,
@@ -69,15 +71,14 @@
       ]
     },
     "smoke_output": {
-      "status": "healthy",
-      "p95": 520.0
+      "status": "healthy"
     }
   },
   "timeline": [
     {
       "stage": "0_runtime_intake_stream",
       "api": "APIRuntime.submit_turn + RuntimeTurnHandle.stream",
-      "duration_ms": 14923,
+      "duration_ms": 16629,
       "chunk_kinds": [
         "status",
         "status",
@@ -94,41 +95,41 @@
       ],
       "schema_version": "openminion.turn-stream.v1",
       "telemetry": {
-        "duration_ms": 14922
+        "duration_ms": 16627
       },
-      "reply_preview": "default: The 'cortensor_node_health' plugin should compute the health status and p95 latency of Cortensor nodes."
+      "reply_preview": "default: The 'cortensor_node_health' plugin should compute the health and p95 latency of Cortensor nodes."
     },
     {
       "stage": "1_builder_self_healing_loop",
       "api": "Author Agent -> Static AST Allowlist -> Approval Gate -> Post-Approval Pytest",
-      "duration_ms": 231527,
+      "duration_ms": 262430,
       "authored_by": "llm_dynamic",
       "approved": true,
-      "approval_policy": "policy_auto",
+      "approval_policy": "interactive",
       "attempts_count": 2,
-      "session_id": "forge-66282108c2-builder",
-      "thread_id": "forge-66282108c2-builder-try2-1:d73176dc456c4d01af6b64bec2814302",
+      "session_id": "forge-db8eeeea3a-builder",
+      "thread_id": "forge-db8eeeea3a-builder-try2-1:9848d9410ed04c60b1bd31a159c2d82d",
       "stats": {
-        "llm_calls": 23,
+        "llm_calls": 25,
         "tool_calls": 2,
-        "input_tokens": 49737,
-        "output_tokens": 4514
+        "input_tokens": 58684,
+        "output_tokens": 5521
       },
-      "reply_preview": "default: [act] closure judgment unavailable; turn marked unverified and stopped. Inspect the closure judge before retrying; earlier tool side effects may exist."
+      "reply_preview": "default: The commit_staged_plugin_bundle tool has been successfully called with the plugin_slug 'cortensor_node_health' and the goal 'Build a Cortensor node health and p95 latency monitor plugin'. The plugin bundle has been committed, and the following details are available:\n\n- Bundle directory: `C:"
     },
     {
       "stage": "2_verifier_subagent",
       "api": "subagent() + Handoff + ActionPolicy deny gate + real verifier tools",
       "verification_source": "live_subagent_tool_calls",
       "synthetic": false,
-      "duration_ms": 30727,
+      "duration_ms": 30935,
       "handoff_tool": "handoff_to_verifier",
       "subagent_context": {
-        "context_id": "subagent-52b565774cc4",
+        "context_id": "subagent-9295d8b8c68b",
         "parent_agent_id": "minion_forge_builder",
         "child_agent_id": "minion_forge_verifier",
         "parent_run_id": "agent:minion_forge_builder",
-        "child_run_id": "subagent-52b565774cc4:minion_forge_verifier",
+        "child_run_id": "subagent-9295d8b8c68b:minion_forge_verifier",
         "trace_parent_id": "agent:minion_forge_builder",
         "tool_allowlist": [
           "check_plugin_safety",
@@ -156,15 +157,15 @@
         "safe": true,
         "errors": [],
         "tool_names": [
-          "plugin.cortensor_node_health.check_latency"
+          "plugin.cortensor_node_health.calculate_health"
         ],
         "plugin_classes": [
           "CortensorNodeHealthPlugin"
         ],
         "has_registrar": true,
         "test_functions": [
-          "test_manifest_discovery",
-          "test_check_latency"
+          "test_manifest_discovery_and_checksum",
+          "test_tool_deterministic_smoke"
         ]
       },
       "manifest_validation": {
@@ -186,23 +187,23 @@
         "ok": true,
         "returncode": 0,
         "timed_out": false,
-        "stdout": "..                                                                       [100%]\n2 passed in 2.04s",
+        "stdout": "..                                                                       [100%]\n2 passed in 1.96s",
         "stderr": ""
       },
       "stats": {
-        "input_tokens": 17454,
-        "output_tokens": 249,
+        "input_tokens": 17512,
+        "output_tokens": 383,
         "llm_calls": 7,
         "tool_calls": 3,
         "tool_errors": 0,
-        "duration_ms": 30532
+        "duration_ms": 30205
       },
       "reply_preview": "default: Confirmation denied. The action was not run."
     },
     {
       "stage": "3_live_plugin_activation",
       "api": "APIRuntime(enabled_plugins=[slug]) + ToolRegistry.get() smoke call",
-      "duration_ms": 597,
+      "duration_ms": 1596,
       "activation": {
         "ok": true,
         "manifest_registered": true,
@@ -211,9 +212,9 @@
           "cortensor_node_health"
         ],
         "registered_tool_names": [
-          "plugin.cortensor_node_health.check_latency"
+          "plugin.cortensor_node_health.calculate_health"
         ],
-        "smoke_tool": "plugin.cortensor_node_health.check_latency",
+        "smoke_tool": "plugin.cortensor_node_health.calculate_health",
         "smoke_input": {
           "latencies": [
             120.0,
@@ -223,15 +224,14 @@
           ]
         },
         "smoke_output": {
-          "status": "healthy",
-          "p95": 520.0
+          "status": "healthy"
         }
       }
     },
     {
       "stage": "4_memory_and_diagnostics",
       "api": "MemoryBundle(export/save/load/import) + APIRuntime.runtime_posture",
-      "duration_ms": 10,
+      "duration_ms": 28,
       "memory_bundle_version": "memory_bundle.v1",
       "import_receipt": {
         "trust_mode": "direct",
@@ -249,10 +249,11 @@
   "approval_events": [
     {
       "stage": "stage1_builder",
+      "attempt": 1,
       "tool_name": "commit_staged_plugin_bundle",
-      "approval_id": "call_-7023725186411127333",
+      "approval_id": "call_-7017705635126967991",
       "decision": "ALLOW",
-      "policy": "policy_auto",
+      "policy": "interactive",
       "synthetic": false,
       "args_keys": [
         "goal",
@@ -261,10 +262,11 @@
     },
     {
       "stage": "stage1_builder",
+      "attempt": 2,
       "tool_name": "commit_staged_plugin_bundle",
-      "approval_id": "call_-7023723846381337636",
+      "approval_id": "call_-7017713228629146939",
       "decision": "ALLOW",
-      "policy": "policy_auto",
+      "policy": "interactive",
       "synthetic": false,
       "args_keys": [
         "goal",
@@ -274,9 +276,9 @@
     {
       "stage": "stage2_verifier_subagent",
       "tool_name": "probe_permission_boundary",
-      "approval_id": "call_-7023728347507059191",
+      "approval_id": "call_-7017704638694552834",
       "decision": "DENY",
-      "policy": "policy_auto",
+      "policy": "interactive",
       "synthetic": false,
       "args_keys": [
         "action_label"
@@ -292,12 +294,12 @@
         "plugin_slug": "cortensor_node_health",
         "bundle_dir": "<RUN_DIR>\\cortensor_node_health",
         "plugin_root": "<RUN_DIR>",
-        "checksum": "sha256:3e32ac7cd2a9d5e4980ddc792af5aeafc8ff13dac2be2bcac22b5e784b909a2d",
+        "checksum": "sha256:bad8fbc46cee9641f37e02b7159b0659142178d491db73a068c9e573330a7077",
         "safety": {
           "safe": true,
           "errors": [],
           "tool_names": [
-            "plugin.cortensor_node_health.check_latency"
+            "plugin.cortensor_node_health.calculate_health"
           ],
           "plugin_classes": [
             "CortensorNodeHealthPlugin"
@@ -309,14 +311,16 @@
           "errors": [],
           "test_functions": [
             "test_manifest_discovery",
-            "test_check_latency"
+            "test_calculate_health"
           ]
         },
+        "test_execution_policy": "deterministic_contract_harness",
         "files": [
           "<RUN_DIR>\\cortensor_node_health\\cortensor_node_health.manifest.json",
           "<RUN_DIR>\\cortensor_node_health\\cortensor_node_health.py",
           "<RUN_DIR>\\cortensor_node_health\\SKILL.md",
-          "<RUN_DIR>\\cortensor_node_health\\test_cortensor_node_health.py"
+          "<RUN_DIR>\\cortensor_node_health\\test_cortensor_node_health.py",
+          "<RUN_DIR>\\cortensor_node_health\\llm_suggested_tests.py.txt"
         ],
         "source": "staged_bundle",
         "note": "commit"
@@ -330,12 +334,12 @@
         "plugin_slug": "cortensor_node_health",
         "bundle_dir": "<RUN_DIR>\\cortensor_node_health",
         "plugin_root": "<RUN_DIR>",
-        "checksum": "sha256:de5b835d91b1b74ae63443714851137c91b0a5987a6d595671c3d69a66fb1bb9",
+        "checksum": "sha256:6935c401ecdd54fdb3c8e1c88b640d0bf426edd686f495760a2733452e7d4ae2",
         "safety": {
           "safe": true,
           "errors": [],
           "tool_names": [
-            "plugin.cortensor_node_health.check_latency"
+            "plugin.cortensor_node_health.calculate_health"
           ],
           "plugin_classes": [
             "CortensorNodeHealthPlugin"
@@ -347,14 +351,16 @@
           "errors": [],
           "test_functions": [
             "test_manifest_discovery",
-            "test_check_latency"
+            "test_calculate_health"
           ]
         },
+        "test_execution_policy": "deterministic_contract_harness",
         "files": [
           "<RUN_DIR>\\cortensor_node_health\\cortensor_node_health.manifest.json",
           "<RUN_DIR>\\cortensor_node_health\\cortensor_node_health.py",
           "<RUN_DIR>\\cortensor_node_health\\SKILL.md",
-          "<RUN_DIR>\\cortensor_node_health\\test_cortensor_node_health.py"
+          "<RUN_DIR>\\cortensor_node_health\\test_cortensor_node_health.py",
+          "<RUN_DIR>\\cortensor_node_health\\llm_suggested_tests.py.txt"
         ],
         "source": "staged_bundle",
         "note": "commit"
@@ -367,15 +373,15 @@
         "safe": true,
         "errors": [],
         "tool_names": [
-          "plugin.cortensor_node_health.check_latency"
+          "plugin.cortensor_node_health.calculate_health"
         ],
         "plugin_classes": [
           "CortensorNodeHealthPlugin"
         ],
         "has_registrar": true,
         "test_functions": [
-          "test_manifest_discovery",
-          "test_check_latency"
+          "test_manifest_discovery_and_checksum",
+          "test_tool_deterministic_smoke"
         ]
       }
     },
@@ -405,17 +411,18 @@
         "ok": true,
         "returncode": 0,
         "timed_out": false,
-        "stdout": "..                                                                       [100%]\n2 passed in 2.04s",
+        "stdout": "..                                                                       [100%]\n2 passed in 1.96s",
         "stderr": ""
       }
     }
   ],
   "generated_files": {
-    "cortensor_node_health.manifest.json": "{\n  \"id\": \"cortensor_node_health\",\n  \"name\": \"MinionForge cortensor_node_health\",\n  \"version\": \"0.1.0\",\n  \"contract_version\": \"1\",\n  \"description\": \"Build a Cortensor node health and p95 latency monitor plugin\",\n  \"config_schema\": {\n    \"type\": \"object\",\n    \"properties\": {},\n    \"additionalProperties\": true\n  },\n  \"trust_tier\": \"local-dev\",\n  \"requested_capabilities\": [\n    \"tools.read\"\n  ],\n  \"provenance\": {\n    \"source\": \"local-path\",\n    \"publisher\": \"minion-forge\",\n    \"checksum\": \"sha256:de5b835d91b1b74ae63443714851137c91b0a5987a6d595671c3d69a66fb1bb9\",\n    \"verified\": true,\n    \"verification\": {\n      \"ast_safe\": true,\n      \"manifest_ok\": true,\n      \"pytest_ok\": true,\n      \"verifier_executed\": true,\n      \"live_activated\": true,\n      \"by\": \"minion-forge-v0.3\"\n    }\n  }\n}",
-    "cortensor_node_health.py": "from __future__ import annotations\nfrom openminion.tools import Plugin, build_registrar, tool\nimport math\n\n@tool(name='plugin.cortensor_node_health.check_latency', min_scope='READ_ONLY', idempotent=True)\ndef check_latency(latencies: list[float]) -> dict[str, Any]:\n    if not latencies:\n        return {\"status\": \"invalid_input\", \"message\": \"No latencies provided\"}\n\n    ordered = sorted(latencies)\n    p95_index = min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)\n    p95 = ordered[p95_index]\n\n    if p95 < 1000.0:\n        return {\"status\": \"healthy\", \"p95\": p95}\n    else:\n        return {\"status\": \"degraded\", \"p95\": p95}\n\nclass CortensorNodeHealthPlugin(Plugin):\n    name = 'cortensor_node_health'\n\nREGISTRAR = build_registrar(check_latency.tool_family_spec(module_id='cortensor_node_health', min_scope_default='READ_ONLY'))\n",
-    "SKILL.md": "---\nname: cortensor_node_health\ndescription: OpenMinion local plugin forged for \"Build a Cortensor node health and p95 latency monitor plugin\"\n---\n\n# cortensor_node_health\n\nGenerated by **MinionForge** against the OpenMinion `0.1` plugin contract (`contract_version: \"1\"`).\n\n## Registered Tools\n- `plugin.cortensor_node_health.check_latency`\n\n## Usage\nLoad via `OPENMINION_PLUGIN_PATHS` and enable `cortensor_node_health` in `enabled_plugins`.\n",
-    "test_cortensor_node_health.py": "from pathlib import Path\nfrom openminion.services.runtime.plugins.discovery import discover_plugin_manifests, load_plugin_instance, load_plugin_module\n\nPLUGIN_ROOT = Path(__file__).resolve().parent.parent\n\ndef test_manifest_discovery():\n    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n    assert len(discovered) == 1\n    assert load_plugin_instance(discovered[0]).name == 'cortensor_node_health'\n\ndef test_check_latency():\n    module = load_plugin_module(discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)[0])\n    assert module.check_latency([50.0, 50.0, 50.0]) == {\"status\": \"healthy\", \"p95\": 50.0}\n    assert module.check_latency([5000.0, 5000.0, 5000.0]) == {\"status\": \"degraded\", \"p95\": 5000.0}\n"
+    "cortensor_node_health.manifest.json": "{\n  \"id\": \"cortensor_node_health\",\n  \"name\": \"MinionForge cortensor_node_health\",\n  \"version\": \"0.1.0\",\n  \"contract_version\": \"1\",\n  \"description\": \"Build a Cortensor node health and p95 latency monitor plugin\",\n  \"config_schema\": {\n    \"type\": \"object\",\n    \"properties\": {},\n    \"additionalProperties\": true\n  },\n  \"trust_tier\": \"local-dev\",\n  \"requested_capabilities\": [\n    \"tools.read\"\n  ],\n  \"provenance\": {\n    \"source\": \"local-path\",\n    \"publisher\": \"minion-forge\",\n    \"checksum\": \"sha256:6935c401ecdd54fdb3c8e1c88b640d0bf426edd686f495760a2733452e7d4ae2\",\n    \"verified\": true,\n    \"verification\": {\n      \"ast_safe\": true,\n      \"manifest_ok\": true,\n      \"pytest_ok\": true,\n      \"verifier_executed\": true,\n      \"live_activated\": true,\n      \"by\": \"minion-forge-v0.3\"\n    }\n  }\n}",
+    "cortensor_node_health.py": "from __future__ import annotations\nfrom typing import Any\nfrom openminion.tools import Plugin, build_registrar, tool\nimport math  # Added missing import statement\n\n@tool(name='plugin.cortensor_node_health.calculate_health', min_scope='READ_ONLY', idempotent=True)\ndef calculate_health(latencies: list[float]) -> dict[str, Any]:\n    if not latencies:\n        return {'error': 'No latencies provided'}\n\n    sorted_latencies = sorted(latencies)\n    p95_index = min(len(sorted_latencies) - 1, math.ceil(0.95 * len(sorted_latencies)) - 1)\n    p95 = sorted_latencies[p95_index]\n\n    if p95 < 1000.0:\n        return {'status': 'healthy'}\n    else:\n        return {'status': 'degraded'}\n\nclass CortensorNodeHealthPlugin(Plugin):\n    name = 'cortensor_node_health'\n\nREGISTRAR = build_registrar(calculate_health.tool_family_spec(module_id='cortensor_node_health', min_scope_default='READ_ONLY'))\n",
+    "llm_suggested_tests.py.txt": "from pathlib import Path\nfrom openminion.services.runtime.plugins.discovery import discover_plugin_manifests, load_plugin_instance, load_plugin_module\n\nPLUGIN_ROOT = Path(__file__).resolve().parent.parent\n\ndef test_manifest_discovery():\n    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n    assert len(discovered) == 1\n    assert load_plugin_instance(discovered[0]).name == 'cortensor_node_health'\n\ndef test_calculate_health():\n    module = load_plugin_module(discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)[0])\n    assert module.calculate_health([50.0, 50.0, 50.0]) == {'status': 'healthy'}\n    assert module.calculate_health([5000.0, 5000.0, 5000.0]) == {'status': 'degraded'}\n",
+    "SKILL.md": "---\nname: cortensor_node_health\ndescription: OpenMinion local plugin forged for \"Build a Cortensor node health and p95 latency monitor plugin\"\n---\n\n# cortensor_node_health\n\nGenerated by **MinionForge** against the OpenMinion `0.1` plugin contract (`contract_version: \"1\"`).\n\n## Registered Tools\n- `plugin.cortensor_node_health.calculate_health`\n\n## Usage\nLoad via `OPENMINION_PLUGIN_PATHS` and enable `cortensor_node_health` in `enabled_plugins`.\n",
+    "test_cortensor_node_health.py": "# MINIONFORGE_TRUSTED_TEST_HARNESS\n\"\"\"Deterministic contract test harness generated by MinionForge (LLM test_code is never executed).\"\"\"\n\nfrom pathlib import Path\nfrom openminion.services.runtime.plugins.discovery import (\n    discover_plugin_manifests,\n    load_plugin_instance,\n    load_plugin_module,\n)\n\nPLUGIN_ROOT = Path(__file__).resolve().parent.parent\n\n\ndef test_manifest_discovery_and_checksum() -> None:\n    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n    assert len(discovered) == 1\n    assert discovered[0].manifest.contract_version == \"1\"\n    assert discovered[0].manifest.id == 'cortensor_node_health'\n    assert load_plugin_instance(discovered[0]).name == 'cortensor_node_health'\n    module = load_plugin_module(discovered[0])\n    assert hasattr(module, \"REGISTRAR\")\n\n\ndef test_tool_deterministic_smoke() -> None:\n    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n    module = load_plugin_module(discovered[0])\n    out = module.calculate_health([120.0, 260.0, 410.0, 520.0])\n    assert isinstance(out, dict)\n    assert len(out) > 0\n"
   },
   "bundle_dir": "<RUN_DIR>\\cortensor_node_health",
-  "memory_bundle_path": "<RUN_DIR>\\forge-66282108c2_memory_bundle.json"
+  "memory_bundle_path": "<RUN_DIR>\\forge-db8eeeea3a_memory_bundle.json"
 }

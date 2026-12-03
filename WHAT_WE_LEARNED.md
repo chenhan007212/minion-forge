@@ -49,21 +49,21 @@ All findings below were directly observed and reproduced on **Windows 11 (`win32
 - **Targeted Mitigation Scope (`patches/openminion_pr_940.patch`)**:
   - Guide: [`patches/OPENMINION_PR_940_GUIDE.md`](./patches/OPENMINION_PR_940_GUIDE.md)
   - Following `@wireindevice`'s triage guidance, PR `#940` implements a **partial mitigation** rather than loosening non-TTY streams globally:
-    - Process-owned interactive non-UTF-8 TTY (`owns_process=True`, `isatty()==True`, `machine_output=False`, no explicit `PYTHONIOENCODING`/`PYTHONUTF8=1`) uses temporary `errors="replace"` across BOTH `_run_no_handler` and normal handler/error exits (`main.py`), restoring `"strict"` in `finally`. (`PYTHONUTF8=0` is treated as unset so the TTY boundary still protects interactive terminals.)
-    - `--json` / `--jsonl` outputs (including `--jsonl` error exits) check `target.encoding` in memory before writing and fall back cleanly to `ensure_ascii=True` (`json_output.py`) with zero partial writes.
+    - Process-owned interactive non-UTF-8 TTY (`owns_process=True`, `isatty()==True`, `machine_output=False`, no explicit `PYTHONIOENCODING`/`PYTHONUTF8=1`) uses temporary `errors="replace"` across `parser.parse_args(argv)`, `_run_no_handler`, and normal handler/error exits (`main.py`), degrades gracefully if `.reconfigure` is absent or raises `AttributeError`, and restores `"strict"` in `finally` (`PYTHONUTF8=0` keeps the boundary active).
+    - `--json` / `--jsonl` outputs (including `--jsonl` error exits) check `target.encoding` in memory before writing and fall back cleanly to `ensure_ascii=True` (`json_output.py`), preventing partial-write corruption on standard `io.TextIOWrapper` streams (custom stream implementations that write mid-flush are not covered).
     - Redirected/piped non-TTY streams (`isatty()==False`), embedded `owns_process=False` calls, and explicit operator encoding settings intentionally remain **strict**.
-  - Verified with `5` new tests + `1` existing CLI signature contract test = **`6 passed`**.
+  - Verified with **7 unit + subprocess tests** in `test_terminal_output_encoding.py` + `1` CLI signature contract test = **`8 passed`** (`git apply --check` exit `0`).
 
 ---
 
-## 4. Latency & Token Amplification: 7–8 LLM Calls (~18–27s) for a Single Tool-Calling Turn
+## 4. Latency & Token Amplification: 8 LLM Calls (~27–29s) for a Single Tool-Calling Turn
 
 - **Component**: Adaptive brain loop / context & closure pipeline
 - **Measured Observation** (`runs/audit_report.json` Block 2, `glm-4-flash`):
   - Prompt `"Compute 14 + 28 using probe_sum."` with 1 `@tool`:
-    - `tool_call_strategy="hybrid"`: **`llm_calls=8`**, `tool_calls=1`, `input_tokens=15,713`, `output_tokens=279`, `duration_ms=18,953`, `wall_ms=19,234` -> `"default: 42"`.
-    - `tool_call_strategy="native"`: **`llm_calls=7`**, `tool_calls=1`, `input_tokens=14,729`, `output_tokens=337`, `duration_ms=18,120`, `wall_ms=18,396` -> `"default: 42"`.
-- **Why It Matters for Cortensor**: Decentralized inference routers carry higher per-call round-trip latency than centralized APIs. Expanding a single-tool turn into 7–8 sequential LLM completions multiplies end-to-end latency and token usage.
+    - `tool_call_strategy="hybrid"`: **`llm_calls=8`**, `tool_calls=1`, `tool_errors=0`, `input_tokens=15,676`, `output_tokens=358`, `duration_ms=26,507`, `wall_ms=27,323` (`27.3s`) -> `"default: 42"`.
+    - `tool_call_strategy="native"`: **`llm_calls=8`**, `tool_calls=2`, `tool_errors=1`, `input_tokens=18,056`, `output_tokens=303`, `duration_ms=28,398`, `wall_ms=29,026` (`29.0s`) -> `"default: 42"`.
+- **Why It Matters for Cortensor**: Decentralized inference routers carry higher per-call round-trip latency than centralized APIs. Expanding a single-tool turn into 8 sequential LLM completions multiplies end-to-end latency and token usage.
 - **Recommendation**: Add an opt-in `fast_oneshot` / `minimal_planning` profile for single-tool builder and verification steps.
 
 ---
@@ -71,9 +71,9 @@ All findings below were directly observed and reproduced on **Windows 11 (`win32
 ## 5. Intermittent `[act] closure judgment unavailable` on OpenAI-Compatible Providers
 
 - **Component**: Tool-calling & act closure judge (`openminion/modules/llm/providers` & `brain/loop`)
-- **Observed Behavior**: After executing an approved single tool (`tool_calls=1, tool_errors=0`) under `"hybrid"` (including Stage 1B in `runs/sample_trace.json`, `forge-66282108c2`), the closure judge intermittently terminates the final assistant reply with:
+- **Observed Behavior**: After executing an approved single tool (`tool_calls=1, tool_errors=0`) under `"hybrid"` or `"native"`, the closure judge intermittently terminates the final assistant prose reply with:
   `default: [act] closure judgment unavailable; turn marked unverified and stopped. Inspect the closure judge before retrying; earlier tool side effects may exist.`
-- **Mitigation**: MinionForge verifies `approval_events`, `tool_audit_sink`, and on-disk bundle/verification results directly rather than relying solely on the prose reply.
+- **Mitigation**: MinionForge verifies `approval_events`, `tool_audit_sink`, and on-disk bundle/verification results independently rather than trusting author prose alone, and exposes `author_turn_closure` + `verification_note` explicitly at the top level of every trace JSON.
 
 ---
 
@@ -95,4 +95,4 @@ All findings below were directly observed and reproduced on **Windows 11 (`win32
 ## 8. Local Manifest Plugin `plugin.<id>.*` Namespace & `REGISTRAR` Contract
 
 - Manifests require `<alias>.manifest.json` + `<alias>.py`, `contract_version: "1"`, `trust_tier: "local-dev"`, and `provenance.source: "local-path"`.
-- Tools must use `@tool` at module top level named `plugin.<plugin_id>.*`, bound via `REGISTRAR = build_registrar(<fn>.tool_family_spec(module_id="<plugin_id>", ...))` (`safety.py` enforces this statically; Stage 3 proves live loading inside `APIRuntime`).
+- Tools must use `@tool` at module top level named `plugin.<plugin_id>.*`, bound via `REGISTRAR = build_registrar(<fn>.tool_family_spec(module_id="<plugin_id>", ...))` (`safety.py` checks this statically; Stage 3 proves live loading inside `APIRuntime`).
