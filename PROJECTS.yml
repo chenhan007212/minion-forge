@@ -1,0 +1,17 @@
+- name: minion-forge
+  category: apps
+  owner: "@chenhan007212"
+  collaborators: []
+  status: active
+  created: 2026-12-03
+  version: v0.3.0
+  tags:
+    - openminion
+    - cortensor
+    - agents
+    - plugins
+    - hackathon-5
+  description: "Self-healing OpenMinion 0.1 dynamic plugin forge with AST allowlist static guard, pre-write approval gate, stripped-env pytest verification, live APIRuntime activation, 10-block Windows audit, upstream #940 PR patch, and CSRF-protected Web Studio."
+  repository: "https://github.com/chenhan007212/minion-forge"
+  license: MIT
+  openminion_version: "0.1.25"

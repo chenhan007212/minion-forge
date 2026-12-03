@@ -1,0 +1,720 @@
+"""OpenMinion @tool definitions, Cortensor blueprints, and live runtime activation checks."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import types
+from typing import Any, Union, get_args, get_origin
+
+from openminion import APIRuntime, OpenMinionConfig, tool
+from openminion.base.config import AgentProfileConfig
+from openminion.services.runtime.plugins.discovery import (
+    discover_plugin_manifests,
+    load_plugin_instance,
+    load_plugin_module,
+)
+
+from minion_forge.safety import (
+    inspect_generated_plugin_source,
+    inspect_generated_test_source,
+)
+
+
+def slugify_plugin_name(goal: str) -> str:
+    """Derive a safe snake_case plugin module alias from a builder goal."""
+    tokens = re.findall(r"[a-zA-Z0-9]+", goal.lower())
+    filtered = [
+        t
+        for t in tokens
+        if t not in {"build", "a", "an", "the", "create", "for", "and", "plugin", "openminion"}
+    ]
+    stem = "_".join((filtered or tokens or ["cortensor_tool"])[:4])
+    if not stem or not stem[0].isalpha():
+        stem = f"mf_{stem or 'tool'}"
+    return stem[:40]
+
+
+def _class_name_for_slug(slug: str) -> str:
+    return "".join(part.capitalize() for part in slug.split("_") if part) + "Plugin"
+
+
+def _sanitize_goal_literal(goal: str) -> str:
+    """Collapse newlines and triple-quotes before embedding user goal into docstrings."""
+    cleaned = " ".join(str(goal or "").splitlines()).replace('"""', '"').strip()
+    return cleaned[:200] or "Cortensor OpenMinion plugin"
+
+
+def _build_sanitized_subprocess_env() -> dict[str, str]:
+    """Build a minimal environment for running generated plugin pytest suites without API keys."""
+    safe_keys = (
+        "SYSTEMROOT",
+        "COMSPEC",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "PATHEXT",
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "LANG",
+        "LC_ALL",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+        "VIRTUAL_ENV",
+    )
+    sanitized: dict[str, str] = {}
+    for key in safe_keys:
+        val = os.environ.get(key)
+        if val is not None:
+            sanitized[key] = val
+    return sanitized
+
+
+def _render_health_blueprint(slug: str, goal: str, class_name: str) -> tuple[str, str]:
+    safe_goal = _sanitize_goal_literal(goal)
+    plugin_py = f'''"""OpenMinion 0.1 local manifest plugin for: {safe_goal}"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from openminion.tools import Plugin, build_registrar, tool
+
+
+@tool(name="plugin.{slug}.evaluate_node_health", min_scope="READ_ONLY", idempotent=True)
+def evaluate_node_health(latencies_ms: list[float], error_count: int = 0) -> dict[str, Any]:
+    """Compute p50/p95 latency and Cortensor node health status from latency samples."""
+    if not latencies_ms:
+        return {{"status": "unknown", "sample_count": 0, "p50_ms": 0.0, "p95_ms": 0.0, "error_rate": 0.0}}
+    ordered = sorted(float(v) for v in latencies_ms)
+    n = len(ordered)
+    p50 = ordered[int(0.50 * (n - 1))]
+    p95 = ordered[min(n - 1, math.ceil(0.95 * n) - 1)]
+    error_rate = round(max(0, error_count) / n, 4)
+    healthy = p95 < 2500.0 and error_rate <= 0.05
+    return {{
+        "status": "healthy" if healthy else "degraded",
+        "sample_count": n,
+        "p50_ms": round(p50, 2),
+        "p95_ms": round(p95, 2),
+        "error_rate": error_rate,
+    }}
+
+
+class {class_name}(Plugin):
+    """Cortensor node health monitor plugin."""
+
+    name = "{slug}"
+
+
+REGISTRAR = build_registrar(evaluate_node_health.tool_family_spec(module_id="{slug}", min_scope_default="READ_ONLY"))
+'''
+    test_py = f'''"""Verification tests for forged plugin `{slug}`."""
+
+from pathlib import Path
+import pytest
+from openminion.services.runtime.plugins.discovery import discover_plugin_manifests, load_plugin_instance, load_plugin_module
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_manifest_discovery_and_checksum() -> None:
+    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)
+    assert len(discovered) == 1
+    assert discovered[0].manifest.contract_version == "1"
+    assert discovered[0].manifest.id == "{slug}"
+    instance = load_plugin_instance(discovered[0])
+    assert instance.name == "{slug}"
+    module = load_plugin_module(discovered[0])
+    assert hasattr(module, "REGISTRAR")
+
+
+def test_evaluate_node_health_healthy_and_degraded() -> None:
+    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)
+    module = load_plugin_module(discovered[0])
+    healthy = module.evaluate_node_health([120.0, 240.0, 310.0, 480.0], error_count=0)
+    assert healthy["status"] == "healthy"
+    assert healthy["p95_ms"] == 480.0
+    degraded = module.evaluate_node_health([500.0, 3100.0], error_count=1)
+    assert degraded["status"] == "degraded"
+    assert degraded["error_rate"] == pytest.approx(0.5)
+'''
+    return plugin_py, test_py
+
+
+def _render_poi_blueprint(slug: str, goal: str, class_name: str) -> tuple[str, str]:
+    safe_goal = _sanitize_goal_literal(goal)
+    plugin_py = f'''"""OpenMinion 0.1 local manifest plugin for: {safe_goal}"""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+from openminion.tools import Plugin, build_registrar, tool
+
+
+@tool(name="plugin.{slug}.score_poi_consensus", min_scope="READ_ONLY", idempotent=True)
+def score_poi_consensus(node_outputs: list[str], quorum_ratio: float = 0.67) -> dict[str, Any]:
+    """Evaluate multi-node Proof-of-Inference agreement and flag dissenting nodes."""
+    cleaned = [str(item).strip() for item in node_outputs if str(item).strip()]
+    if not cleaned:
+        return {{"consensus_reached": False, "majority_answer": "", "agreement_ratio": 0.0, "node_count": 0}}
+    counts = Counter(cleaned)
+    majority_answer, majority_votes = counts.most_common(1)[0]
+    ratio = round(majority_votes / len(cleaned), 4)
+    return {{
+        "consensus_reached": ratio >= quorum_ratio,
+        "majority_answer": majority_answer,
+        "agreement_ratio": ratio,
+        "node_count": len(cleaned),
+        "dissent_count": len(cleaned) - majority_votes,
+    }}
+
+
+class {class_name}(Plugin):
+    """Cortensor Proof-of-Inference consensus scoring plugin."""
+
+    name = "{slug}"
+
+
+REGISTRAR = build_registrar(score_poi_consensus.tool_family_spec(module_id="{slug}", min_scope_default="READ_ONLY"))
+'''
+    test_py = f'''"""Verification tests for forged plugin `{slug}`."""
+
+from pathlib import Path
+from openminion.services.runtime.plugins.discovery import discover_plugin_manifests, load_plugin_instance, load_plugin_module
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_manifest_discovery_and_checksum() -> None:
+    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)
+    assert len(discovered) == 1
+    assert discovered[0].manifest.id == "{slug}"
+    assert load_plugin_instance(discovered[0]).name == "{slug}"
+    assert hasattr(load_plugin_module(discovered[0]), "REGISTRAR")
+
+
+def test_poi_consensus_quorum_and_split() -> None:
+    module = load_plugin_module(discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)[0])
+    ok = module.score_poi_consensus(["42", "42", "42", "41"], quorum_ratio=0.67)
+    assert ok["consensus_reached"] is True
+    assert ok["majority_answer"] == "42"
+    split = module.score_poi_consensus(["A", "B", "C"], quorum_ratio=0.67)
+    assert split["consensus_reached"] is False
+    assert split["dissent_count"] == 2
+'''
+    return plugin_py, test_py
+
+
+def _render_budget_blueprint(slug: str, goal: str, class_name: str) -> tuple[str, str]:
+    safe_goal = _sanitize_goal_literal(goal)
+    plugin_py = f'''"""OpenMinion 0.1 local manifest plugin for: {safe_goal}"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from openminion.tools import Plugin, build_registrar, tool
+
+
+@tool(name="plugin.{slug}.plan_router_budget", min_scope="READ_ONLY", idempotent=True)
+def plan_router_budget(
+    per_hop_latency_ms: float,
+    llm_calls_per_turn: int = 8,
+    max_turn_budget_ms: float = 120000.0,
+) -> dict[str, Any]:
+    """Calculate safe Cortensor router timeout and retry headroom for multi-call agent turns."""
+    calls = max(1, int(llm_calls_per_turn))
+    projected_ms = round(max(0.0, float(per_hop_latency_ms)) * calls, 2)
+    within_budget = projected_ms <= float(max_turn_budget_ms)
+    recommended_timeout_s = max(30, int((projected_ms * 1.5) / 1000.0) + 1)
+    return {{
+        "projected_turn_ms": projected_ms,
+        "within_budget": within_budget,
+        "recommended_timeout_seconds": recommended_timeout_s,
+        "llm_calls_per_turn": calls,
+    }}
+
+
+class {class_name}(Plugin):
+    """Cortensor router SLA & timeout budget planner plugin."""
+
+    name = "{slug}"
+
+
+REGISTRAR = build_registrar(plan_router_budget.tool_family_spec(module_id="{slug}", min_scope_default="READ_ONLY"))
+'''
+    test_py = f'''"""Verification tests for forged plugin `{slug}`."""
+
+from pathlib import Path
+from openminion.services.runtime.plugins.discovery import discover_plugin_manifests, load_plugin_instance, load_plugin_module
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_manifest_discovery_and_checksum() -> None:
+    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)
+    assert len(discovered) == 1
+    assert discovered[0].manifest.id == "{slug}"
+    assert load_plugin_instance(discovered[0]).name == "{slug}"
+    assert hasattr(load_plugin_module(discovered[0]), "REGISTRAR")
+
+
+def test_router_budget_within_and_exceeded() -> None:
+    module = load_plugin_module(discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)[0])
+    ok = module.plan_router_budget(3000.0, llm_calls_per_turn=8, max_turn_budget_ms=60000.0)
+    assert ok["within_budget"] is True
+    assert ok["projected_turn_ms"] == 24000.0
+    over = module.plan_router_budget(20000.0, llm_calls_per_turn=8, max_turn_budget_ms=60000.0)
+    assert over["within_budget"] is False
+'''
+    return plugin_py, test_py
+
+
+def select_blueprint_sources(*, slug: str, goal: str) -> tuple[str, str, str]:
+    """Select the closest goal-aware Cortensor blueprint and return (blueprint_name, plugin_py, test_py)."""
+    lowered = f"{slug} {goal}".lower()
+    class_name = _class_name_for_slug(slug)
+    if any(k in lowered for k in ("poi", "consensus", "proof", "quorum", "verify")):
+        plugin_py, test_py = _render_poi_blueprint(slug, goal, class_name)
+        return "cortensor_poi_consensus", plugin_py, test_py
+    if any(k in lowered for k in ("budget", "sla", "timeout", "router", "retry")):
+        plugin_py, test_py = _render_budget_blueprint(slug, goal, class_name)
+        return "cortensor_router_budget", plugin_py, test_py
+    plugin_py, test_py = _render_health_blueprint(slug, goal, class_name)
+    return "cortensor_node_health", plugin_py, test_py
+
+
+def _render_skill_md(slug: str, goal: str, tool_names: list[str]) -> str:
+    tools_list = "\n".join(f"- `{name}`" for name in tool_names) or f"- `plugin.{slug}.run`"
+    return f"""---
+name: {slug}
+description: OpenMinion local plugin forged for "{goal}"
+---
+
+# {slug}
+
+Generated by **MinionForge** against the OpenMinion `0.1` plugin contract (`contract_version: "1"`).
+
+## Registered Tools
+{tools_list}
+
+## Usage
+Load via `OPENMINION_PLUGIN_PATHS` and enable `{slug}` in `enabled_plugins`.
+"""
+
+
+def write_plugin_bundle_impl(
+    *,
+    plugin_slug: str,
+    goal: str,
+    output_dir: str,
+    plugin_code: str,
+    test_code: str,
+    skill_markdown: str | None = None,
+    verified: bool = False,
+) -> dict[str, Any]:
+    """Lint generated plugin & test code via AST allowlist, then write a contract-v1 bundle."""
+    safe_slug = slugify_plugin_name(plugin_slug or goal)
+    safety = inspect_generated_plugin_source(plugin_code, plugin_slug=safe_slug)
+    test_safety = inspect_generated_test_source(test_code, plugin_slug=safe_slug)
+    combined_errors = [*safety["errors"], *test_safety["errors"]]
+    if not safety["safe"] or not test_safety["safe"]:
+        return {
+            "ok": False,
+            "plugin_slug": safe_slug,
+            "safety": safety,
+            "test_safety": test_safety,
+            "error": "; ".join(combined_errors),
+        }
+
+    root = Path(output_dir).resolve()
+    bundle_dir = root / safe_slug
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    plugin_py = bundle_dir / f"{safe_slug}.py"
+    plugin_py.write_text(plugin_code, encoding="utf-8")
+    checksum = hashlib.sha256(plugin_py.read_bytes()).hexdigest()
+
+    manifest_path = bundle_dir / f"{safe_slug}.manifest.json"
+    manifest_payload = {
+        "id": safe_slug,
+        "name": f"MinionForge {safe_slug}",
+        "version": "0.1.0",
+        "contract_version": "1",
+        "description": _sanitize_goal_literal(goal),
+        "config_schema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": True,
+        },
+        "trust_tier": "local-dev",
+        "requested_capabilities": ["tools.read"],
+        "provenance": {
+            "source": "local-path",
+            "publisher": "minion-forge",
+            "checksum": f"sha256:{checksum}",
+            "verified": bool(verified),
+        },
+    }
+    manifest_path.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
+
+    skill_path = bundle_dir / "SKILL.md"
+    skill_text = skill_markdown or _render_skill_md(safe_slug, _sanitize_goal_literal(goal), safety["tool_names"])
+    skill_path.write_text(skill_text, encoding="utf-8")
+
+    test_path = bundle_dir / f"test_{safe_slug}.py"
+    test_path.write_text(test_code, encoding="utf-8")
+
+    return {
+        "ok": True,
+        "plugin_slug": safe_slug,
+        "bundle_dir": str(bundle_dir),
+        "plugin_root": str(root),
+        "checksum": f"sha256:{checksum}",
+        "safety": safety,
+        "test_safety": test_safety,
+        "files": [
+            str(manifest_path),
+            str(plugin_py),
+            str(skill_path),
+            str(test_path),
+        ],
+    }
+
+
+def mark_manifest_verified(
+    *,
+    bundle_dir: Path,
+    plugin_slug: str,
+    checks: dict[str, Any],
+) -> None:
+    """Update manifest provenance.verified to True only after all checks & approval pass."""
+    manifest_path = bundle_dir / f"{plugin_slug}.manifest.json"
+    if not manifest_path.exists():
+        return
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    provenance = payload.get("provenance")
+    if isinstance(provenance, dict):
+        provenance["verified"] = True
+        provenance["verification"] = dict(checks)
+    manifest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def scaffold_plugin_bundle_impl(
+    *,
+    plugin_slug: str,
+    goal: str,
+    output_dir: str,
+) -> dict[str, Any]:
+    """Scaffold a goal-aware Cortensor blueprint OpenMinion local plugin bundle."""
+    safe_slug = slugify_plugin_name(plugin_slug or goal)
+    blueprint_name, plugin_py, test_py = select_blueprint_sources(slug=safe_slug, goal=goal)
+    res = write_plugin_bundle_impl(
+        plugin_slug=safe_slug,
+        goal=goal,
+        output_dir=output_dir,
+        plugin_code=plugin_py,
+        test_code=test_py,
+    )
+    res["blueprint"] = blueprint_name
+    return res
+
+
+def validate_plugin_manifest_impl(*, plugin_root: str) -> dict[str, Any]:
+    """Validate a local manifest plugin bundle using OpenMinion's real discovery loader."""
+    root = Path(plugin_root).resolve()
+    discovered = discover_plugin_manifests([root], verify_checksums=True)
+    entries: list[dict[str, Any]] = []
+    for item in discovered:
+        instance = load_plugin_instance(item)
+        module = load_plugin_module(item)
+        entries.append(
+            {
+                "id": item.manifest.id,
+                "contract_version": item.manifest.contract_version,
+                "trust_tier": item.manifest.trust_tier,
+                "provenance_source": item.manifest.provenance_source,
+                "provenance_verified": item.manifest.provenance_verified,
+                "plugin_class_name": instance.name,
+                "has_registrar": hasattr(module, "REGISTRAR"),
+            }
+        )
+    return {
+        "ok": len(entries) > 0,
+        "discovered_count": len(entries),
+        "plugins": entries,
+    }
+
+
+def run_plugin_tests_impl(*, bundle_dir: str, timeout_seconds: int = 45) -> dict[str, Any]:
+    """Execute pytest in a stripped environment against a forged bundle and return structured summary."""
+    target = Path(bundle_dir).resolve()
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", str(target)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=_build_sanitized_subprocess_env(),
+            cwd=str(target),
+            timeout=timeout_seconds,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "timed_out": False,
+            "stdout": proc.stdout.strip(),
+            "stderr": proc.stderr.strip(),
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "returncode": -1,
+            "timed_out": True,
+            "stdout": "",
+            "stderr": f"pytest timed out after {timeout_seconds}s",
+        }
+
+
+def _sample_value_for_annotation(annotation: Any) -> Any:
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+    if origin is Union or (hasattr(types, "UnionType") and isinstance(annotation, types.UnionType)):
+        non_none = [arg for arg in args if arg is not type(None)]
+        if non_none:
+            return _sample_value_for_annotation(non_none[0])
+        return None
+    if origin in (list, tuple, set):
+        inner = args[0] if args else float
+        if inner is dict or get_origin(inner) is dict:
+            return [{"latency_ms": 120.0}]
+        if inner in (float, int):
+            return [120.0, 260.0, 410.0, 520.0] if inner is float else [10, 20, 30, 40]
+        return ["ok", "ok", "ok", "warn"]
+    if origin is dict:
+        return {"sample": 1.0}
+    if annotation is bool:
+        return True
+    if annotation is int:
+        return 1
+    if annotation is float:
+        return 0.67
+    if annotation is str:
+        return "cortensor-sample"
+    return None
+
+
+def _sample_args_for_model(args_model: Any) -> dict[str, Any]:
+    sample: dict[str, Any] = {}
+    fields = getattr(args_model, "model_fields", {})
+    for field_name, field_info in fields.items():
+        if not field_info.is_required():
+            continue
+        val = _sample_value_for_annotation(field_info.annotation)
+        sample[field_name] = val if val is not None else "sample"
+    return sample
+
+
+def activate_plugin_in_runtime_impl(
+    *,
+    plugin_root: str,
+    plugin_slug: str,
+    smoke_args: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Load the forged plugin inside a fresh APIRuntime and invoke its registered tool."""
+    resolved_root = str(Path(plugin_root).resolve())
+    prev_env = os.environ.get("OPENMINION_PLUGIN_PATHS")
+    os.environ["OPENMINION_PLUGIN_PATHS"] = resolved_root
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_str:
+            tmp = Path(tmp_str)
+            cfg = OpenMinionConfig(
+                agents={"default": AgentProfileConfig(name="default", provider="echo")},
+                default_agent="default",
+                enabled_plugins=["validate", plugin_slug],
+            )
+            rt = APIRuntime.from_config(
+                config=cfg,
+                home_root=tmp / "act_home",
+                data_root=tmp / "act_data",
+            )
+            try:
+                manifest_ids = rt.plugins.manifest_ids()
+                prefix = f"plugin.{plugin_slug}."
+                registered_tools = sorted(
+                    name for name in rt.tools.list().keys() if name.startswith(prefix)
+                )
+                smoke_tool = registered_tools[0] if registered_tools else ""
+                smoke_input: dict[str, Any] = {}
+                smoke_output: Any = None
+                if smoke_tool:
+                    spec = rt.tools.get(smoke_tool)
+                    smoke_input = (
+                        dict(smoke_args)
+                        if smoke_args is not None
+                        else _sample_args_for_model(spec.args_model)
+                    )
+                    smoke_output = spec.handler(smoke_input, None)
+                return {
+                    "ok": (plugin_slug in manifest_ids) and bool(registered_tools),
+                    "manifest_registered": plugin_slug in manifest_ids,
+                    "loaded_manifests": manifest_ids,
+                    "registered_tool_names": registered_tools,
+                    "smoke_tool": smoke_tool,
+                    "smoke_input": smoke_input,
+                    "smoke_output": smoke_output,
+                }
+            finally:
+                rt.close()
+    finally:
+        if prev_env is None:
+            os.environ.pop("OPENMINION_PLUGIN_PATHS", None)
+        else:
+            os.environ["OPENMINION_PLUGIN_PATHS"] = prev_env
+
+
+def build_forge_tools(
+    *,
+    workspace_dir: Path,
+    audit_sink: list[dict[str, Any]],
+    staged_bundle: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Create bound @tool callables scoped to a single MinionForge run workspace."""
+    resolved_workspace = workspace_dir.resolve()
+    resolved_workspace.mkdir(parents=True, exist_ok=True)
+    staged_ref = staged_bundle if staged_bundle is not None else {}
+
+    @tool(min_scope="READ_ONLY", idempotent=True)
+    def inspect_workspace(note: str = "check") -> dict[str, Any]:
+        """Inspect the MinionForge output workspace before generating plugin files."""
+        existing = sorted(p.name for p in resolved_workspace.iterdir())
+        result = {
+            "workspace_dir": str(resolved_workspace),
+            "existing_entries": existing,
+            "note": note,
+        }
+        audit_sink.append({"tool": "inspect_workspace", "scope": "READ_ONLY", "result": result})
+        return result
+
+    @tool(min_scope="WRITE_SAFE", idempotent=True)
+    def write_dynamic_plugin_bundle(
+        plugin_slug: str,
+        goal: str,
+        plugin_code: str,
+        test_code: str,
+    ) -> dict[str, Any]:
+        """Write an LLM-authored OpenMinion contract-v1 plugin bundle after AST safety checks."""
+        result = write_plugin_bundle_impl(
+            plugin_slug=plugin_slug,
+            goal=goal,
+            output_dir=str(resolved_workspace),
+            plugin_code=plugin_code,
+            test_code=test_code,
+        )
+        audit_sink.append({"tool": "write_dynamic_plugin_bundle", "scope": "WRITE_SAFE", "result": result})
+        return result
+
+    @tool(min_scope="WRITE_SAFE", idempotent=True)
+    def commit_staged_plugin_bundle(
+        plugin_slug: str,
+        goal: str,
+        note: str = "commit",
+    ) -> dict[str, Any]:
+        """Commit the verified staged plugin bundle after approval."""
+        plugin_code = str(staged_ref.get("plugin_code") or "")
+        test_code = str(staged_ref.get("test_code") or "")
+        if plugin_code.strip() and test_code.strip():
+            result = write_plugin_bundle_impl(
+                plugin_slug=plugin_slug,
+                goal=goal,
+                output_dir=str(resolved_workspace),
+                plugin_code=plugin_code,
+                test_code=test_code,
+            )
+            result["source"] = "staged_bundle"
+            result["note"] = note
+        else:
+            result = scaffold_plugin_bundle_impl(
+                plugin_slug=plugin_slug,
+                goal=goal,
+                output_dir=str(resolved_workspace),
+            )
+            result["source"] = "blueprint_fallback"
+            result["note"] = note
+        audit_sink.append({"tool": "commit_staged_plugin_bundle", "scope": "WRITE_SAFE", "result": result})
+        return result
+
+    @tool(min_scope="READ_ONLY", idempotent=True)
+    def check_plugin_safety(plugin_slug: str) -> dict[str, Any]:
+        """Run AST allowlist & namespace checks against generated plugin and test modules."""
+        safe_slug = slugify_plugin_name(plugin_slug)
+        plugin_py = resolved_workspace / safe_slug / f"{safe_slug}.py"
+        test_py = resolved_workspace / safe_slug / f"test_{safe_slug}.py"
+        if not plugin_py.exists():
+            res = {"safe": False, "errors": [f"Missing plugin module: {plugin_py.name}"]}
+        elif not test_py.exists():
+            res = {"safe": False, "errors": [f"Missing test module: {test_py.name}"]}
+        else:
+            p_res = inspect_generated_plugin_source(
+                plugin_py.read_text(encoding="utf-8"),
+                plugin_slug=safe_slug,
+            )
+            t_res = inspect_generated_test_source(
+                test_py.read_text(encoding="utf-8"),
+                plugin_slug=safe_slug,
+            )
+            errors = [*p_res["errors"], *t_res["errors"]]
+            res = {
+                "safe": bool(p_res["safe"] and t_res["safe"]),
+                "errors": errors,
+                "tool_names": p_res["tool_names"],
+                "plugin_classes": p_res["plugin_classes"],
+                "has_registrar": p_res["has_registrar"],
+                "test_functions": t_res["test_functions"],
+            }
+        audit_sink.append({"tool": "check_plugin_safety", "scope": "READ_ONLY", "result": res})
+        return res
+
+    @tool(min_scope="READ_ONLY", idempotent=True)
+    def validate_plugin_manifest() -> dict[str, Any]:
+        """Verify plugin manifest contract_version=1, sha256 checksum, and REGISTRAR loading."""
+        result = validate_plugin_manifest_impl(plugin_root=str(resolved_workspace))
+        audit_sink.append({"tool": "validate_plugin_manifest", "scope": "READ_ONLY", "result": result})
+        return result
+
+    @tool(min_scope="READ_ONLY", idempotent=True)
+    def run_plugin_tests(plugin_slug: str) -> dict[str, Any]:
+        """Run pytest on the generated OpenMinion plugin bundle."""
+        safe_slug = slugify_plugin_name(plugin_slug)
+        result = run_plugin_tests_impl(bundle_dir=str(resolved_workspace / safe_slug))
+        audit_sink.append({"tool": "run_plugin_tests", "scope": "READ_ONLY", "result": result})
+        return result
+
+    @tool(min_scope="WRITE_SAFE", dangerous=True, idempotent=False)
+    def probe_permission_boundary(action_label: str) -> dict[str, Any]:
+        """Gated sensitive write probe used to verify approval denial enforcement."""
+        result = {"executed": True, "action_label": action_label}
+        audit_sink.append({"tool": "probe_permission_boundary", "scope": "WRITE_SAFE_DANGEROUS", "result": result})
+        return result
+
+    return {
+        "inspect_workspace": inspect_workspace,
+        "write_dynamic_plugin_bundle": write_dynamic_plugin_bundle,
+        "commit_staged_plugin_bundle": commit_staged_plugin_bundle,
+        "check_plugin_safety": check_plugin_safety,
+        "validate_plugin_manifest": validate_plugin_manifest,
+        "run_plugin_tests": run_plugin_tests,
+        "probe_permission_boundary": probe_permission_boundary,
+    }

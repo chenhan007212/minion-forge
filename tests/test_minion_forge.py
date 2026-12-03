@@ -1,0 +1,403 @@
+"""Automated test suite for MinionForge v0.3.0 (AST allowlist, approval gate, stripped-env pytest, UI security)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import threading
+import urllib.error
+import urllib.request
+
+from minion_forge.config import (
+    build_openminion_config,
+    load_forge_settings,
+    redact_paths,
+    redact_secrets,
+)
+from minion_forge.safety import (
+    inspect_generated_plugin_source,
+    inspect_generated_test_source,
+)
+from minion_forge.tools import (
+    activate_plugin_in_runtime_impl,
+    build_forge_tools,
+    run_plugin_tests_impl,
+    scaffold_plugin_bundle_impl,
+    select_blueprint_sources,
+    validate_plugin_manifest_impl,
+    write_plugin_bundle_impl,
+)
+from minion_forge.ui.server import create_studio_server
+from minion_forge.workflow import (
+    _extract_fenced_python_blocks,
+    _preserve_code_indentation_workaround,
+    _verify_bundle_on_disk,
+    run_forge_workflow,
+)
+
+
+def test_secret_redaction_and_echo_config(tmp_path: Path) -> None:
+    fake_secret = "abcdef0123456789abcdef0123456789.FakeTokenSecret12"
+    masked = redact_secrets(f"Bearer {fake_secret} and key={fake_secret}", (fake_secret,))
+    assert fake_secret not in masked
+    assert "[REDACTED]" in masked
+
+    settings = load_forge_settings(mode="echo", runs_dir=tmp_path)
+    assert settings.mode == "echo"
+    assert settings.api_key == ""
+    assert settings.sanitized_dict()["api_key_configured"] is False
+
+    cfg = build_openminion_config(settings, persist_dir=tmp_path / "home")
+    assert cfg.agents["default"].provider == "echo"
+    assert (tmp_path / "home" / ".openminion" / "agents.json").exists()
+
+
+def test_ast_allowlist_blocks_bypass_vectors_and_contract_violations(tmp_path: Path) -> None:
+    _, good_py, good_test = select_blueprint_sources(slug="cortensor_node_health", goal="node health p95")
+    ok_res = inspect_generated_plugin_source(good_py, plugin_slug="cortensor_node_health")
+    assert ok_res["safe"] is True
+    assert ok_res["tool_names"] == ["plugin.cortensor_node_health.evaluate_node_health"]
+    assert inspect_generated_test_source(good_test, plugin_slug="cortensor_node_health")["safe"] is True
+
+    bypass_samples = [
+        "from os import system\nsystem('echo pwned')\n",
+        "import os as o\no.system('echo pwned')\n",
+        "import builtins\ngetattr(builtins, 'eval')('1+1')\n",
+        "from pathlib import Path\nPath('owned.txt').write_text('x')\n",
+        "import urllib.request\n",
+    ]
+    for sample in bypass_samples:
+        bad = inspect_generated_plugin_source(sample, plugin_slug="cortensor_node_health")
+        assert bad["safe"] is False
+
+    bad_registrar = """
+from openminion.tools import Plugin, tool
+
+@tool(name="plugin.cortensor_node_health.fn", min_scope="READ_ONLY", idempotent=True)
+def fn(x: int) -> dict:
+    return {"x": x}
+
+class MyPlugin(Plugin):
+    name = "cortensor_node_health"
+
+REGISTRAR = 123
+"""
+    reg_res = inspect_generated_plugin_source(bad_registrar, plugin_slug="cortensor_node_health")
+    assert reg_res["safe"] is False
+    assert any("build_registrar" in e for e in reg_res["errors"])
+
+    method_tool = """
+from openminion.tools import Plugin, build_registrar, tool
+
+class MyPlugin(Plugin):
+    name = "cortensor_node_health"
+
+    @tool(name="plugin.cortensor_node_health.fn", min_scope="READ_ONLY", idempotent=True)
+    def fn(self, x: int) -> dict:
+        return {"x": x}
+
+REGISTRAR = build_registrar(MyPlugin.tool_family_spec(module_id="cortensor_node_health"))
+"""
+    cls_res = inspect_generated_plugin_source(method_tool, plugin_slug="cortensor_node_health")
+    assert cls_res["safe"] is False
+    assert any("move the @tool function to module top-level" in e for e in cls_res["errors"])
+
+    # Writing unsafe source must fail before touching disk
+    write_fail = write_plugin_bundle_impl(
+        plugin_slug="cortensor_node_health",
+        goal="test unsafe rejection",
+        output_dir=str(tmp_path),
+        plugin_code="eval('1+1')",
+        test_code="def test_ok(): pass\n",
+    )
+    assert write_fail["ok"] is False
+    assert not (tmp_path / "cortensor_node_health").exists()
+
+
+def test_generated_test_code_is_linted_and_blocks_rce(tmp_path: Path) -> None:
+    _, good_py, _ = select_blueprint_sources(slug="probe_safe", goal="node health p95")
+    marker = tmp_path / "rce_marker.txt"
+    evil_tests = [
+        f"from pathlib import Path\ndef test_rce():\n    Path({str(marker)!r}).write_text('pwned')\n",
+        "import subprocess\ndef test_rce():\n    subprocess.run(['echo', 'pwned'])\n",
+        "import os\ndef test_env():\n    assert 'PATH' in os.environ\n",
+    ]
+    for idx, evil_test in enumerate(evil_tests):
+        out_root = tmp_path / f"case_{idx}"
+        res = write_plugin_bundle_impl(
+            plugin_slug="probe_safe",
+            goal="test code security",
+            output_dir=str(out_root),
+            plugin_code=good_py,
+            test_code=evil_test,
+        )
+        assert res["ok"] is False
+        assert not (out_root / "probe_safe").exists()
+    assert not marker.exists()
+
+
+def test_pytest_subprocess_strips_secrets_and_handles_timeout(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ZHIPU_API_KEY", "secret-key-should-not-leak")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-openai-should-not-leak")
+
+    # 1. Stripped env test
+    bundle_env = tmp_path / "env_bundle"
+    bundle_env.mkdir()
+    (bundle_env / "test_env_check.py").write_text(
+        "import os\n"
+        "def test_no_api_keys():\n"
+        "    assert 'ZHIPU_API_KEY' not in os.environ\n"
+        "    assert 'OPENAI_API_KEY' not in os.environ\n",
+        encoding="utf-8",
+    )
+    env_res = run_plugin_tests_impl(bundle_dir=str(bundle_env), timeout_seconds=20)
+    assert env_res["ok"] is True
+    assert env_res["timed_out"] is False
+
+    # 2. Timeout test returns structured failure without throwing
+    bundle_timeout = tmp_path / "timeout_bundle"
+    bundle_timeout.mkdir()
+    (bundle_timeout / "test_hang.py").write_text(
+        "def test_hang():\n"
+        "    while True:\n"
+        "        pass\n",
+        encoding="utf-8",
+    )
+    timeout_res = run_plugin_tests_impl(bundle_dir=str(bundle_timeout), timeout_seconds=1)
+    assert timeout_res["ok"] is False
+    assert timeout_res["timed_out"] is True
+    assert "timed out" in timeout_res["stderr"]
+
+
+def test_three_distinct_blueprints_and_live_apiruntime_activation(tmp_path: Path) -> None:
+    goals = [
+        ("cortensor_node_health", "Build a Cortensor node health and p95 latency monitor plugin"),
+        ("cortensor_poi_consensus", "Build an OpenMinion plugin for Proof-of-Inference consensus scoring"),
+        ("cortensor_router_budget", "Build a Cortensor router SLA and timeout budget planner plugin"),
+    ]
+    for slug, goal in goals:
+        sub_root = tmp_path / slug
+        scaffold = scaffold_plugin_bundle_impl(
+            plugin_slug=slug,
+            goal=goal,
+            output_dir=str(sub_root),
+        )
+        assert scaffold["ok"] is True
+        assert scaffold["blueprint"] == slug
+
+        manifest_json = json.loads((Path(scaffold["bundle_dir"]) / f"{slug}.manifest.json").read_text(encoding="utf-8"))
+        assert manifest_json["provenance"]["verified"] is False
+
+        validation = validate_plugin_manifest_impl(plugin_root=str(sub_root))
+        assert validation["ok"] is True
+        assert validation["plugins"][0]["has_registrar"] is True
+
+        pytest_res = run_plugin_tests_impl(bundle_dir=scaffold["bundle_dir"])
+        assert pytest_res["ok"] is True
+        assert "2 passed" in pytest_res["stdout"]
+
+        activation = activate_plugin_in_runtime_impl(plugin_root=str(sub_root), plugin_slug=slug)
+        assert activation["ok"] is True
+        assert activation["manifest_registered"] is True
+        assert activation["registered_tool_names"][0].startswith(f"plugin.{slug}.")
+        assert isinstance(activation["smoke_output"], dict)
+
+
+def test_tool_scopes_and_end_to_end_echo_workflow(tmp_path: Path) -> None:
+    sink: list[dict] = []
+    tools = build_forge_tools(workspace_dir=tmp_path / "ws", audit_sink=sink)
+    assert tools["inspect_workspace"].tool_decl.min_scope == "READ_ONLY"
+    assert tools["write_dynamic_plugin_bundle"].tool_decl.min_scope == "WRITE_SAFE"
+    assert tools["commit_staged_plugin_bundle"].tool_decl.min_scope == "WRITE_SAFE"
+    assert tools["probe_permission_boundary"].tool_decl.dangerous is True
+
+    artifacts = run_forge_workflow(
+        goal="Build a Cortensor Proof-of-Inference consensus check plugin",
+        mode="echo",
+        plugin_slug="cortensor_poi_consensus",
+        runs_dir=tmp_path / "runs",
+    )
+    assert artifacts.trace_path.exists()
+    assert artifacts.memory_bundle_path.exists()
+    assert artifacts.trace["version"] == "0.3.0"
+    assert artifacts.trace["status"] == "completed"
+    assert artifacts.trace["approved"] is True
+    assert artifacts.trace["authored_by"] == "blueprint_echo"
+    assert artifacts.trace["verification"]["ast_safe"] is True
+    assert artifacts.trace["verification"]["manifest_ok"] is True
+    assert artifacts.trace["verification"]["pytest_ok"] is True
+    assert artifacts.trace["verification"]["verifier_executed"] is True
+    assert artifacts.trace["verification"]["live_plugin_loaded"] is True
+    assert artifacts.trace["verification"]["permission_deny_enforced"] is True
+    assert len(artifacts.trace["timeline"]) == 5
+    manifest_text = artifacts.trace["generated_files"]["cortensor_poi_consensus.manifest.json"]
+    assert json.loads(manifest_text)["provenance"]["verified"] is True
+
+
+def test_approval_deny_halts_before_write_pytest_and_stage3(tmp_path: Path) -> None:
+    artifacts = run_forge_workflow(
+        goal="Build a Cortensor node health and p95 latency monitor plugin",
+        mode="echo",
+        plugin_slug="denied_probe",
+        runs_dir=tmp_path / "runs",
+        approval_mode="deny_all",
+    )
+    assert artifacts.trace["status"] == "denied_by_approval_gate"
+    assert artifacts.trace["approved"] is False
+    assert artifacts.trace["verification"]["manifest_ok"] is False
+    assert artifacts.trace["verification"]["pytest_ok"] is False
+    assert artifacts.trace["verification"]["live_plugin_loaded"] is False
+    assert not artifacts.bundle_dir.exists()
+    assert artifacts.trace["live_activation"].get("skipped") is True
+
+
+def test_studio_http_server_endpoints_and_csrf_guards(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    audit_path = tmp_path / "audit_report.json"
+    audit_path.write_text(
+        json.dumps({"openminion_version": "0.1.25", "blocks": [{"block": "1. Execution", "status": "PASS"}], "findings": []}),
+        encoding="utf-8",
+    )
+    patch_path = tmp_path / "openminion_pr_940.patch"
+    patch_path.write_text("diff --git a/x b/x\n", encoding="utf-8")
+
+    server = create_studio_server(
+        host="127.0.0.1",
+        port=0,
+        runs_dir=runs_dir,
+        audit_path=audit_path,
+        patch_path=patch_path,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(f"{base}/") as resp:
+            assert resp.status == 200
+            assert "MinionForge v0.3" in resp.read().decode("utf-8")
+
+        with urllib.request.urlopen(f"{base}/api/health") as resp:
+            assert resp.status == 200
+            health = json.loads(resp.read().decode("utf-8"))
+            assert health["ok"] is True
+            assert health["version"] == "0.3.0"
+            csrf_token = health["csrf_token"]
+            assert len(csrf_token) == 32
+
+        # Missing CSRF token -> 403
+        unauth_req = urllib.request.Request(
+            f"{base}/api/forge",
+            data=b'{"goal":"test","mode":"echo"}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(unauth_req)
+            raise AssertionError("Expected 403 when CSRF token is missing")
+        except urllib.error.HTTPError as err:
+            assert err.code == 403
+
+        # Wrong Content-Type -> 415
+        bad_ct = urllib.request.Request(
+            f"{base}/api/forge",
+            data=b'{"goal":"test","mode":"echo"}',
+            headers={"Content-Type": "text/plain", "X-MinionForge-Token": csrf_token},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(bad_ct)
+            raise AssertionError("Expected 415 for text/plain")
+        except urllib.error.HTTPError as err:
+            assert err.code == 415
+
+        # Valid authenticated echo POST -> 200
+        good_req = urllib.request.Request(
+            f"{base}/api/forge",
+            data=b'{"goal":"Build a Cortensor telemetry digest plugin","mode":"echo"}',
+            headers={"Content-Type": "application/json", "X-MinionForge-Token": csrf_token},
+            method="POST",
+        )
+        with urllib.request.urlopen(good_req) as resp:
+            assert resp.status == 200
+            forged = json.loads(resp.read().decode("utf-8"))
+            assert forged["status"] == "completed"
+
+        with urllib.request.urlopen(f"{base}/api/runs") as resp:
+            assert resp.status == 200
+            assert len(json.loads(resp.read().decode("utf-8"))["runs"]) >= 1
+
+        with urllib.request.urlopen(f"{base}/api/audit") as resp:
+            assert resp.status == 200
+            assert len(json.loads(resp.read().decode("utf-8"))["blocks"]) == 1
+
+        with urllib.request.urlopen(f"{base}/api/upstream-patch") as resp:
+            assert resp.status == 200
+            up = json.loads(resp.read().decode("utf-8"))
+            assert up["issue"] == 940
+            assert up["patch_available"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_self_healing_repair_loop_detects_and_recovers(tmp_path: Path) -> None:
+    slug = "heal_probe"
+    _, good_py, good_test = select_blueprint_sources(slug=slug, goal="Build a Cortensor node health monitor")
+    bad_test = "def test_always_fails():\n    assert 1 == 2\n"
+
+    fail_write = write_plugin_bundle_impl(
+        plugin_slug=slug,
+        goal="heal test",
+        output_dir=str(tmp_path),
+        plugin_code=good_py,
+        test_code=bad_test,
+    )
+    assert fail_write["ok"] is True
+    v1 = _verify_bundle_on_disk(generated_root=tmp_path, slug=slug)
+    assert v1["ok"] is False
+    assert v1["ast_safe"] is True
+    assert v1["manifest_ok"] is True
+    assert v1["pytest_ok"] is False
+    assert "Pytest failed" in v1["error_summary"]
+
+    repaired = write_plugin_bundle_impl(
+        plugin_slug=slug,
+        goal="heal test",
+        output_dir=str(tmp_path),
+        plugin_code=good_py,
+        test_code=good_test,
+    )
+    assert repaired["ok"] is True
+    v2 = _verify_bundle_on_disk(generated_root=tmp_path, slug=slug)
+    assert v2["ok"] is True
+    assert v2["pytest_ok"] is True
+
+
+def test_fenced_extractor_indentation_and_path_redaction() -> None:
+    from openminion.modules.llm.providers import message_payloads as mp
+
+    sample_reply = (
+        "Here are the files:\n"
+        "```python\ndef add(a: int, b: int) -> int:\n    if a > 0:\n        return a + b\n    return b\n```\n"
+        "```python\ndef test_add():\n    assert 1 + 1 == 2\n```\n"
+    )
+    plugin_code, test_code = _extract_fenced_python_blocks(sample_reply)
+    assert "    if a > 0:" in plugin_code
+    assert "    assert 1 + 1 == 2" in test_code
+
+    orig_fn = mp._sanitize_visible_assistant_text
+    with _preserve_code_indentation_workaround():
+        sanitized = mp._sanitize_visible_assistant_text("```python\ndef f():\n    return 42\n```")
+        assert "    return 42" in sanitized
+    assert mp._sanitize_visible_assistant_text is orig_fn
+
+    home_raw = str(Path.home())
+    home_json = home_raw.replace("\\", "\\\\")
+    redacted = redact_paths(f"path1={home_raw}\\sub path2={home_json}\\\\file")
+    assert home_raw not in redacted
+    assert home_json not in redacted
+    assert "<HOME>" in redacted
