@@ -29,12 +29,11 @@
 | Explicit `PYTHONIOENCODING` or `PYTHONUTF8=1` | **Stays strict** | Respects operator configuration (`PYTHONUTF8=0` still enables TTY boundary) |
 
 ## How to Submit the PR
-1. Fork `https://github.com/OpenMinion/openminion` on GitHub.
-2. Check upstream's active PR base branch in `CONTRIBUTING.md` (`dev` vs `main` — notice the public shallow clone defaults to `main` while `CONTRIBUTING.md` mentions `dev`; check active open PRs on GitHub before selecting base).
-3. Push local branch `fix/windows-console-encoding-940` from `../openminion-upstream` to your fork:
+1. Fork `https://github.com/OpenMinion/openminion` on GitHub (uncheck *"Copy the `main` branch only"* so `dev` is also copied to your fork; target base branch is **`dev`**, verified across active upstream PRs `#970`–`#981`).
+2. Push local branch `fix/windows-console-encoding-940` (rebased onto `origin/dev` `f0b2fa2`) from `../openminion-upstream` to your fork:
    ```powershell
    cd C:\Users\<USER>\.gemini\antigravity\scratch\cortensor-hackathon-5\openminion-upstream
    git remote add fork https://github.com/chenhan007212/openminion.git
    git push -u fork fix/windows-console-encoding-940
    ```
-4. Open the PR with the **Scope & Non-Goals** table above and paste the test output (`8 passed` across `test_terminal_output_encoding.py` and `test_cli_main_signature_contract.py`).
+3. Open the PR on GitHub targeting **`base: dev`** <- **`compare: chenhan007212:fix/windows-console-encoding-940`**, include the **Scope & Non-Goals** table above, and paste the test output (`8 passed` across `test_terminal_output_encoding.py` and `test_cli_main_signature_contract.py`).

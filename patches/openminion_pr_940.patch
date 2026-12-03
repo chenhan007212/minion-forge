@@ -1,10 +1,10 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index b76ddb4..12df579 100644
+index 11c2c21..5f57def 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -7,6 +7,11 @@ This file tracks package-facing release notes for `openminion`.
- 
- ## Unreleased
+@@ -16,6 +16,11 @@ This file tracks package-facing release notes for `openminion`.
+   security-repair child scope. Cleanup removes only its own matching binding,
+   preserving a newer child's binding (Refs #868).
  
 +- Guard process-owned non-UTF-8 interactive CLI TTYs with temporary
 +  ``errors="replace"`` across handler, bare interactive, and error-exit paths
