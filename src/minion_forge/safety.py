@@ -56,6 +56,7 @@ ALLOWED_TEST_IMPORT_ROOTS = frozenset(
 )
 
 ALLOWED_TEST_EXACT_FROM: dict[str, frozenset[str]] = {
+    "asyncio": frozenset({"run"}),
     "typing": _ALLOWED_TYPING_EXPORTS,
     "pathlib": frozenset({"Path"}),
     "openminion.services.runtime.plugins.discovery": frozenset(

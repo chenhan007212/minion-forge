@@ -16,9 +16,9 @@ A self-healing OpenMinion `0.1` dynamic plugin forge with deterministic contract
    - In `live` mode, OpenMinion's `Author Agent` drafts original `<slug>.py` and suggested test code in memory.
    - `safety.py` performs a best-effort static AST pre-check across **both** files **before** touching disk *(explicitly scoped as a bypassable static pre-check in CPython, not an OS security boundary)*.
    - Stage 1B requires `approval_callback` `ALLOW` (`--interactive-approve` prompts on `stdin` for human sign-off; default `policy_auto` runs non-interactive policy confirmation; `DENY` or `stdin` `EOF` halts before disk write or `pytest`).
-   - LLM-authored `test_code` is **never auto-executed** — it is written only as non-executable review text (`llm_suggested_tests.py.txt`), while `pytest` runs MinionForge's deterministic `# MINIONFORGE_TRUSTED_TEST_HARNESS` contract harness in an API-key-stripped subprocess with timeout protection (verified live in `runs/sample_trace.json`: `forge-db8eeeea3a` caught missing `import math` on Attempt 1 and repaired + passed `2 passed in 2.01s` on Attempt 2).
+   - LLM-authored `test_code` is **never auto-executed** — it is written only as non-executable review text (`llm_suggested_tests.py.txt`), while `pytest` runs MinionForge's deterministic `# MINIONFORGE_TRUSTED_TEST_HARNESS` contract harness in an API-key-stripped subprocess with timeout protection (supporting positional, keyword-only, and `async def` tools, and enforcing numeric metric output on latency/p95 plugins; verified live in `runs/sample_trace.json`: `forge-8b74960ab6` passed `2 passed in 2.08s`).
 3. **Stage 2 — Real `subagent()` Verifier + Permission Boundary Probe**: Invokes `subagent()` + `Handoff` with allowlisted tools (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests`, `probe_permission_boundary`), records real verifier tool execution in `tool_audit_sink` (no Stage 1 copying), and confirms dangerous tool calls are blocked (`DENY` -> `"default: Confirmation denied. The action was not run."`).
-4. **Stage 3 — Live `APIRuntime` Plugin Activation & Manifest Verification Stamp**: Loads the checksum-stamped bundle into a fresh `APIRuntime(enabled_plugins=[slug])`, performs a `ToolRegistry` lookup (`rt.tools.get(...)`) + direct handler smoke invocation (`plugin.cortensor_node_health.calculate_health` with `{"latencies": [120.0, 260.0, 410.0, 520.0]}` -> `{"status": "healthy"}`), and stamps `provenance.verified = true`.
+4. **Stage 3 — Live `APIRuntime` Plugin Activation & Manifest Verification Stamp**: Loads the checksum-stamped bundle into a fresh `APIRuntime(enabled_plugins=[slug])`, performs a `ToolRegistry` lookup (`rt.tools.get(...)`) + direct handler smoke invocation (`plugin.cortensor_node_health.check_health` with `{"p95": 0.67}` -> `{"status": "healthy", "p95_ms": 0.67}`), and stamps `provenance.verified = true` (`"by": "minion-forge-v0.3.1"`).
 5. **Stage 4 — Memory Portability, Redaction & Web Studio (`MemoryBundle` + `runtime_posture`)**: Roundtrips run state via `MemoryBundle` (`memory_bundle.v1`), snapshots posture (`106` built-in tools), scrubs secrets and local paths (`redact_secrets` + `redact_paths`), and renders everything in a CSRF-hardened 4-tab Web Studio.
 
 ### Building Blocks Tested & Key Upstream Contributions
@@ -42,15 +42,15 @@ Record at 1080p or 720p (`demo.mp4` or unlisted YouTube/Loom). **NEVER open `.en
 .\.venv\Scripts\python.exe -m minion_forge audit
 .\.venv\Scripts\python.exe -m minion_forge replay
 ```
-Highlight `10 passed`, `10/10 [PASS]` blocks (`5` findings), and `forge-db8eeeea3a` (`authored_by: "llm_dynamic"`, `approval_policy: "interactive"`, `verifier_executed: true`).
+Highlight `11 passed`, `10/10 [PASS]` blocks (`5` findings), and `forge-8b74960ab6` (`authored_by: "llm_dynamic"`, `approval_policy: "interactive"`, `verifier_executed: true`, `smoke_output: {"status": "healthy", "p95_ms": 0.67}`).
 
 ### Scene 2 (0:25 – 1:35): Walk Through the 4-Tab Web Studio
 ```powershell
 .\.venv\Scripts\python.exe -m minion_forge ui
 ```
 Open `http://127.0.0.1:8765` in Chrome:
-1. **Tab 1 — Trace & Self-Healing**: Select `forge-db8eeeea3a [live · llm_dynamic]` and show Attempt #1 failing `NameError` -> Attempt #2 self-healing + `PASS`, plus real provider `ALLOW` (attempts `1` & `2`) and `DENY` (`probe_permission_boundary`).
-2. **Tab 2 — Forged Plugin & Live Activation**: Show `Stage 2 Verifier Tools` (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests` -> `2 passed in 1.96s`), `Live APIRuntime Activation` (`{"status": "healthy"}`), `"verified": true` in `manifest.json`, deterministic `test_cortensor_node_health.py` (`# MINIONFORGE_TRUSTED_TEST_HARNESS`), and review-only `llm_suggested_tests.py.txt`.
+1. **Tab 1 — Trace & Self-Healing**: Select `forge-8b74960ab6 [live · llm_dynamic]` and show Stage 0 -> Stage 4 timeline, Attempt #1 `ALLOW`, Stage 2 `DENY` (`probe_permission_boundary`), and transparent `author_turn_closure: "unavailable"` + `verification_note`.
+2. **Tab 2 — Forged Plugin & Live Activation**: Show `Stage 2 Verifier Tools` (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests` -> `2 passed in 2.08s`), `Live APIRuntime Activation` (`{"status": "healthy", "p95_ms": 0.67}`), `"verified": true` in `manifest.json`, deterministic `test_cortensor_node_health.py` (`# MINIONFORGE_TRUSTED_TEST_HARNESS`), and review-only `llm_suggested_tests.py.txt`.
 3. **Tab 3 — 10-Block Windows Audit**: Show all 10 `PASS` blocks + `5` engineering findings (`27.3s hybrid / 29.0s native`).
 4. **Tab 4 — Upstream PR (#940)**: Show the Scope & Non-Goals notes + unified diff patch (`8 passed`).
 
@@ -64,12 +64,13 @@ Open `http://127.0.0.1:8765` in Chrome:
 1. **Repo 1 (`chenhan007212/minion-forge`)**: Create an empty public repo on GitHub and push `minion-forge/` (`git status` confirms `.env`, `.venv/`, and `runs/forge-*.json` are untracked).
 2. **PR 1 (`cortensor/community-projects`) — NEVER use `cp -r` (which risks copying `.env`/`.venv`!)**:
    - Fork `https://github.com/cortensor/community-projects` on GitHub.
-   - Follow its branch flow: create developer branch `dev-chenhan007212` from `main`, create a feature branch, export **tracked files only** via `git archive`, merge back into `dev-chenhan007212`, and open the PR from `dev-chenhan007212` -> `cortensor/community-projects:main`:
+   - Follow its branch flow: create developer branch `dev-chenhan007212` from `main`, create a feature branch, export **tracked files only** via `git archive` (run from inside your local `minion-forge` repository directory), merge back into `dev-chenhan007212`, and open the PR from `dev-chenhan007212` -> `cortensor/community-projects:main`:
      ```powershell
-     mkdir "<fork-dir>\apps\minion-forge"
-     git -C "C:\Users\<USER>\.gemini\antigravity\scratch\cortensor-hackathon-5\minion-forge" archive HEAD | tar -x -C "<fork-dir>\apps\minion-forge"
+     $FORK_DIR = (Resolve-Path "..\community-projects").Path
+     mkdir "$FORK_DIR\apps\minion-forge"
+     git archive HEAD | tar -x -C "$FORK_DIR\apps\minion-forge"
      ```
-   - Notice `apps/minion-forge/PROJECTS.yml` and `apps/minion-forge/LICENSE.md` match the `apps/hello-world-bot/` template inside `cortensor/community-projects` (which currently has no root `PROJECTS.yml` on `main`); verify `.env` is absent with `git status --short`, and ask maintainers in the PR description whether a root `PROJECTS.yml` should also be added.
+   - Keep `apps/minion-forge/PROJECTS.yml` and `apps/minion-forge/LICENSE.md` matching the `apps/hello-world-bot/` template inside `cortensor/community-projects` (`main` currently has no root `PROJECTS.yml`); verify `.env` is absent with `git status --short`, and ask maintainers in the PR description whether a root `PROJECTS.yml` entry is needed before adding one.
    - Suggested PR title: `[Hackathon #5] feat(apps): add minion-forge (v0.3.1, MIT, openminion==0.1.25)`
-3. **PR 2 Bonus (`OpenMinion/openminion#940`)**: Follow [`patches/OPENMINION_PR_940_GUIDE.md`](./patches/OPENMINION_PR_940_GUIDE.md) — **check whether upstream's active PR base branch on GitHub is `dev` or `main` before opening the PR** — then push `fix/windows-console-encoding-940` (`6c800b5`) from `../openminion-upstream`.
+3. **PR 2 Bonus (`OpenMinion/openminion#940`)**: Follow [`patches/OPENMINION_PR_940_GUIDE.md`](./patches/OPENMINION_PR_940_GUIDE.md) — **check whether upstream's active PR base branch on GitHub is `dev` or `main` before opening the PR** — then push `fix/windows-console-encoding-940` (`bc4b0fb`) from `../openminion-upstream`.
 4. **DoraHacks Form (`https://dorahacks.io/hackathon/2418/detail`)**: Submit project link, PR links, 2-minute demo video link, and your **OKX Web3 EVM `0x...` wallet address** (never a CEX deposit address).

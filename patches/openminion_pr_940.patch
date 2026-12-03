@@ -15,7 +15,7 @@ index b76ddb4..12df579 100644
  
  - The runtime manager kill switch persists typed `intervention_issued` records
 diff --git a/src/openminion/cli/main.py b/src/openminion/cli/main.py
-index 9bb3d8a..ad0cad4 100644
+index 9bb3d8a..cd170b4 100644
 --- a/src/openminion/cli/main.py
 +++ b/src/openminion/cli/main.py
 @@ -262,62 +262,67 @@ def main(argv: Sequence[str] | None = None, *, owns_process: bool = False) -> in
@@ -192,7 +192,7 @@ index 9bb3d8a..ad0cad4 100644
 +            is_tty
 +            and callable(getattr(stream, "reconfigure", None))
 +            and encoding
-+            and not encoding.startswith("utf-")
++            and not (encoding.startswith("utf-") or encoding == "utf8")
 +            and getattr(stream, "errors", None) == "strict"
 +        ):
 +            try:
@@ -293,10 +293,10 @@ index 4cfc24b..c85d364 100644
 +        )
 diff --git a/tests/cli/test_terminal_output_encoding.py b/tests/cli/test_terminal_output_encoding.py
 new file mode 100644
-index 0000000..8cebbfc
+index 0000000..c3baa05
 --- /dev/null
 +++ b/tests/cli/test_terminal_output_encoding.py
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,299 @@
 +"""Tests for the process-owned CLI terminal encoding boundary (#940)."""
 +
 +from __future__ import annotations
@@ -502,10 +502,11 @@ index 0000000..8cebbfc
 +    assert "PYUTF8=0 ?" in tty_cp936.captured_bytes().decode("cp936", errors="replace")
 +
 +    monkeypatch.delenv("PYTHONUTF8", raising=False)
-+    tty_utf8 = _ControlledTextStream(encoding="utf-8", is_tty=True)
-+    monkeypatch.setattr(sys, "stdout", tty_utf8)
-+    assert cli_main.main(["version"], owns_process=True) == 0
-+    assert seen[-1] == ("utf-8", "strict")
++    for utf8_name in ("utf-8", "utf8"):
++        tty_utf8 = _ControlledTextStream(encoding=utf8_name, is_tty=True)
++        monkeypatch.setattr(sys, "stdout", tty_utf8)
++        assert cli_main.main(["version"], owns_process=True) == 0
++        assert seen[-1][1] == "strict"
 +
 +
 +def test_bare_no_handler_parse_args_and_error_paths_preserve_boundary_and_jsonl(

@@ -1,4 +1,4 @@
-"""5-stage self-healing OpenMinion 0.1 workflow orchestrating MinionForge v0.3.0."""
+"""5-stage self-healing OpenMinion 0.1 workflow orchestrating MinionForge v0.3.1."""
 
 from __future__ import annotations
 
@@ -147,7 +147,8 @@ def _build_dynamic_author_prompt(*, slug: str, goal: str) -> str:
         f"`@tool(name='plugin.{slug}.<fn_name>', min_scope='READ_ONLY', idempotent=True)`:\n"
         f"   - Take 1–2 simple typed parameters matching the goal (using standard types like `list[float]`, `list[str]`, `int`, `float`, `str`), "
         f"implement real computation (NO placeholder constants, NO TODOs), use a clear explicit threshold for any status classification "
-        f"(e.g. for latency health: `'healthy'` when `p95 < 1000.0` and `'degraded'` when `p95 >= 1000.0`), and return a `dict[str, Any]`. "
+        f"(e.g. for latency health: `'healthy'` when `p95 < 1000.0` and `'degraded'` when `p95 >= 1000.0`), and return a `dict[str, Any]` "
+        f"containing BOTH `'status'` AND the computed numeric metric (e.g. `return {{'status': 'healthy', 'p95_ms': round(p95, 2)}}`). "
         f"For percentiles on short lists, index the sorted list directly (e.g. `ordered = sorted(vals); p95 = ordered[min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)]` — if you use `math.ceil(...)`, include `import math` at the top of Block 1!) — do NOT use `statistics.quantiles`.\n"
         f"3. Minimal `Plugin` subclass containing ONLY `name = '{slug}'` and ZERO methods "
         f"(e.g. `class {class_name}(Plugin):` with body `name = '{slug}'`).\n"
@@ -675,7 +676,8 @@ def run_forge_workflow(
                             f"Verification failed on attempt {attempt_idx} for plugin '{resolved_slug}':\n"
                             f"{verification_state['error_summary']}\n\n"
                             f"Fix the exact error shown above in Block 1 ({resolved_slug}.py) — for example, if NameError/ImportError occurred "
-                            f"(such as missing 'import math'), ADD that missing import at the top of Block 1! Do NOT return identical broken code.\n\n"
+                            f"(such as missing 'import math'), ADD that missing import at the top of Block 1; if a numeric metric assertion failed, "
+                            f"return `'p95_ms': round(p95, 2)` alongside `'status'` in the returned dict! Do NOT return identical broken code.\n\n"
                             f"--- CURRENT {resolved_slug}.py ---\n{plugin_code}\n\n"
                             f"--- CURRENT test_{resolved_slug}.py ---\n{test_code}\n\n"
                             f"Reply with ONLY two fenced ```python blocks: Block 1 ({resolved_slug}.py) and Block 2 (test_{resolved_slug}.py). "
@@ -1009,7 +1011,7 @@ def run_forge_workflow(
                                     "pytest_ok": True,
                                     "verifier_executed": verifier_executed,
                                     "live_activated": True,
-                                    "by": "minion-forge-v0.3",
+                                    "by": f"minion-forge-v{__version__}",
                                 },
                             )
                             run_status = "completed"

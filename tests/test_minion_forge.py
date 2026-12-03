@@ -533,3 +533,86 @@ def test_fenced_extractor_indentation_and_path_redaction() -> None:
     assert home_raw not in redacted
     assert home_json not in redacted
     assert "<HOME>" in redacted
+
+
+def test_deterministic_harness_supports_kwonly_async_and_p95_metric_contract(tmp_path: Path) -> None:
+    # 1. Keyword-only parameter tool
+    kw_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.kw_probe.inspect', min_scope='READ_ONLY', idempotent=True)\n"
+        "def inspect_nodes(*, latencies: list[float]) -> dict[str, Any]:\n"
+        "    return {'status': 'healthy', 'p95_ms': max(latencies) if latencies else 0.0}\n\n"
+        "class KwProbePlugin(Plugin):\n"
+        "    name = 'kw_probe'\n\n"
+        "REGISTRAR = build_registrar(inspect_nodes.tool_family_spec(module_id='kw_probe'))\n"
+    )
+    kw_root = tmp_path / "kw"
+    kw_res = write_plugin_bundle_impl(
+        plugin_slug="kw_probe",
+        goal="Inspect latency",
+        output_dir=str(kw_root),
+        plugin_code=kw_py,
+        test_code="def test_placeholder() -> None:\n    assert True\n",
+        trusted_blueprint_tests=False,
+    )
+    assert kw_res["ok"] is True
+    kw_test = run_plugin_tests_impl(bundle_dir=kw_res["bundle_dir"])
+    assert kw_test["ok"] is True
+    assert "2 passed" in kw_test["stdout"]
+
+    # 2. Async tool function (both deterministic pytest harness + runtime smoke invocation)
+    async_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.async_probe.inspect', min_scope='READ_ONLY', idempotent=True)\n"
+        "async def inspect_async(latencies: list[float]) -> dict[str, Any]:\n"
+        "    return {'status': 'healthy', 'p95_ms': max(latencies) if latencies else 0.0}\n\n"
+        "class AsyncProbePlugin(Plugin):\n"
+        "    name = 'async_probe'\n\n"
+        "REGISTRAR = build_registrar(inspect_async.tool_family_spec(module_id='async_probe'))\n"
+    )
+    async_root = tmp_path / "async"
+    async_res = write_plugin_bundle_impl(
+        plugin_slug="async_probe",
+        goal="Inspect async p95 latency",
+        output_dir=str(async_root),
+        plugin_code=async_py,
+        test_code="def test_placeholder() -> None:\n    assert True\n",
+        trusted_blueprint_tests=False,
+    )
+    assert async_res["ok"] is True
+    async_test = run_plugin_tests_impl(bundle_dir=async_res["bundle_dir"])
+    assert async_test["ok"] is True
+    assert "2 passed" in async_test["stdout"]
+    act = activate_plugin_in_runtime_impl(plugin_root=str(async_root), plugin_slug="async_probe")
+    assert act["ok"] is True
+    assert act["smoke_output"] == {"status": "healthy", "p95_ms": 520.0}
+
+    # 3. p95/latency goal returning only {"status": "healthy"} without numeric metric fails deterministic contract
+    status_only_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.p95_probe.check', min_scope='READ_ONLY', idempotent=True)\n"
+        "def check_p95(latencies: list[float]) -> dict[str, Any]:\n"
+        "    return {'status': 'healthy'}\n\n"
+        "class P95ProbePlugin(Plugin):\n"
+        "    name = 'p95_probe'\n\n"
+        "REGISTRAR = build_registrar(check_p95.tool_family_spec(module_id='p95_probe'))\n"
+    )
+    p95_root = tmp_path / "p95"
+    p95_res = write_plugin_bundle_impl(
+        plugin_slug="p95_probe",
+        goal="Build a Cortensor node health and p95 latency monitor plugin",
+        output_dir=str(p95_root),
+        plugin_code=status_only_py,
+        test_code="def test_placeholder() -> None:\n    assert True\n",
+        trusted_blueprint_tests=False,
+    )
+    assert p95_res["ok"] is True
+    p95_fail = run_plugin_tests_impl(bundle_dir=p95_res["bundle_dir"])
+    assert p95_fail["ok"] is False
+    assert "Expected numeric p95/latency metric" in p95_fail["stdout"]
