@@ -16,9 +16,9 @@ A self-healing OpenMinion `0.1` dynamic plugin forge with deterministic contract
    - In `live` mode, OpenMinion's `Author Agent` drafts original `<slug>.py` and suggested test code in memory.
    - `safety.py` performs a best-effort static AST pre-check across **both** files **before** touching disk *(explicitly scoped as a bypassable static pre-check in CPython, not an OS security boundary)*.
    - Stage 1B requires `approval_callback` `ALLOW` (`--interactive-approve` prompts on `stdin` for human sign-off; default `policy_auto` runs non-interactive policy confirmation; `DENY` or `stdin` `EOF` halts before disk write or `pytest`).
-   - LLM-authored `test_code` is **never auto-executed** — it is written only as non-executable review text (`llm_suggested_tests.py.txt`), while `pytest` runs MinionForge's deterministic `# MINIONFORGE_TRUSTED_TEST_HARNESS` contract harness in an API-key-stripped subprocess with timeout protection (supporting positional, keyword-only, and `async def` tools, and enforcing numeric metric output on latency/p95 plugins; verified live in `runs/sample_trace.json`: `forge-8b74960ab6` passed `2 passed in 2.08s`).
-3. **Stage 2 — Real `subagent()` Verifier + Permission Boundary Probe**: Invokes `subagent()` + `Handoff` with allowlisted tools (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests`, `probe_permission_boundary`), records real verifier tool execution in `tool_audit_sink` (no Stage 1 copying), and confirms dangerous tool calls are blocked (`DENY` -> `"default: Confirmation denied. The action was not run."`).
-4. **Stage 3 — Live `APIRuntime` Plugin Activation & Manifest Verification Stamp**: Loads the checksum-stamped bundle into a fresh `APIRuntime(enabled_plugins=[slug])`, performs a `ToolRegistry` lookup (`rt.tools.get(...)`) + direct handler smoke invocation (`plugin.cortensor_node_health.check_health` with `{"p95": 0.67}` -> `{"status": "healthy", "p95_ms": 0.67}`), and stamps `provenance.verified = true` (`"by": "minion-forge-v0.3.1"`).
+   - LLM-authored `test_code` is **never auto-executed** — it is written only as non-executable review text (`llm_suggested_tests.py.txt`), while `pytest` runs MinionForge's deterministic `# MINIONFORGE_TRUSTED_TEST_HARNESS` contract harness in an API-key-stripped subprocess with timeout protection (supporting positional-only `/`, positional, keyword-only `*`, and `async def` tools, and enforcing numeric `p95`/`latency` keys on latency/p95 plugins; verified live in `runs/sample_trace.json`: `forge-bcd90c03c4` caught `NameError: name 'math' is not defined` on Attempt 1, self-healed on Attempt 2, and passed `2 passed in 2.04s` with `author_turn_closure: "ok"`).
+3. **Stage 2 — Real `subagent()` Verifier + Permission Boundary Probe**: Invokes `subagent()` + `Handoff` with allowlisted tools (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests`, `probe_permission_boundary`), records real verifier tool execution in `tool_audit_sink` (`2 passed in 1.98s`, no Stage 1 copying), and confirms dangerous tool calls are blocked (`DENY` -> `"default: Confirmation denied. The action was not run."`).
+4. **Stage 3 — Live `APIRuntime` Plugin Activation & Manifest Verification Stamp**: Loads the checksum-stamped bundle into a fresh `APIRuntime(enabled_plugins=[slug])`, performs a `ToolRegistry` lookup (`rt.tools.get(...)`) + direct handler smoke invocation (`plugin.cortensor_node_health.check_health` with `{"latencies": [120.0, 260.0, 410.0, 520.0]}` -> `{"status": "healthy", "p95_ms": 520.0, "sample_count": 4}`), and stamps `provenance.verified = true` (`"by": "minion-forge-v0.3.1"`).
 5. **Stage 4 — Memory Portability, Redaction & Web Studio (`MemoryBundle` + `runtime_posture`)**: Roundtrips run state via `MemoryBundle` (`memory_bundle.v1`), snapshots posture (`106` built-in tools), scrubs secrets and local paths (`redact_secrets` + `redact_paths`), and renders everything in a CSRF-hardened 4-tab Web Studio.
 
 ### Building Blocks Tested & Key Upstream Contributions
@@ -32,30 +32,31 @@ A self-healing OpenMinion `0.1` dynamic plugin forge with deterministic contract
 
 ---
 
-## 2. Demo Video Recording Script (~2 Minutes, 1–5 min requirement)
+## 2. Two-Minute Storyboard Demo Script (1–5 min requirement)
 
-Record at 1080p or 720p (`demo.mp4` or unlisted YouTube/Loom). **NEVER open `.env` on camera.**
+Record at 1080p or 720p (`demo.mp4` or unlisted YouTube/Loom). **NEVER open `.env` on camera.** Show what you **prove**, not raw installs or scrolling walls of JSON.
 
-### Scene 1 (0:00 – 0:25): Automated Tests, Audit & Live Interactive Sample Replay
-```powershell
-.\.venv\Scripts\python.exe -m pytest -v
-.\.venv\Scripts\python.exe -m minion_forge audit
-.\.venv\Scripts\python.exe -m minion_forge replay
-```
-Highlight `11 passed`, `10/10 [PASS]` blocks (`5` findings), and `forge-8b74960ab6` (`authored_by: "llm_dynamic"`, `approval_policy: "interactive"`, `verifier_executed: true`, `smoke_output: {"status": "healthy", "p95_ms": 0.67}`).
+### 0:00 – 0:15 | Hook & Thesis
+- Frame: Terminal + Web Studio side by side.
+- Talking point: *"Most agent demos stop at code generation. MinionForge closes the loop on OpenMinion 0.1.25: Author -> Static AST Pre-Check -> Pre-Write Human Approval -> Deterministic Test Harness -> Real Subagent Verifier -> Fresh Live APIRuntime Activation."*
 
-### Scene 2 (0:25 – 1:35): Walk Through the 4-Tab Web Studio
-```powershell
-.\.venv\Scripts\python.exe -m minion_forge ui
-```
-Open `http://127.0.0.1:8765` in Chrome:
-1. **Tab 1 — Trace & Self-Healing**: Select `forge-8b74960ab6 [live · llm_dynamic]` and show Stage 0 -> Stage 4 timeline, Attempt #1 `ALLOW`, Stage 2 `DENY` (`probe_permission_boundary`), and transparent `author_turn_closure: "unavailable"` + `verification_note`.
-2. **Tab 2 — Forged Plugin & Live Activation**: Show `Stage 2 Verifier Tools` (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests` -> `2 passed in 2.08s`), `Live APIRuntime Activation` (`{"status": "healthy", "p95_ms": 0.67}`), `"verified": true` in `manifest.json`, deterministic `test_cortensor_node_health.py` (`# MINIONFORGE_TRUSTED_TEST_HARNESS`), and review-only `llm_suggested_tests.py.txt`.
-3. **Tab 3 — 10-Block Windows Audit**: Show all 10 `PASS` blocks + `5` engineering findings (`27.3s hybrid / 29.0s native`).
-4. **Tab 4 — Upstream PR (#940)**: Show the Scope & Non-Goals notes + unified diff patch (`8 passed`).
+### 0:15 – 0:35 | Pipeline & Security Separation
+- Show top 5-stage SVG in Studio (`http://127.0.0.1:8765`, launched via `.\.venv\Scripts\python.exe -m minion_forge ui`).
+- Point out: LLM test bodies are **never auto-executed** (`llm_suggested_tests.py.txt`), only MinionForge's deterministic harness runs after human `ALLOW`.
 
-### Scene 3 (1:35 – 2:00): Quick Interactive Gate & Offline Run Demo
-- In terminal, run `--mode echo --interactive-approve` answering `n` to demonstrate zero residual files on deny, then click preset **`Proof-of-Inference Consensus Checker`** in fast offline **`echo` mode** (~2–3s) in Studio to demonstrate instant workflow + `[SYNTHETIC]` label transparency.
+### 0:35 – 1:10 | Self-Healing + Computed p95 Evidence (`forge-bcd90c03c4`)
+- In **Tab 1 & Tab 2**, select `forge-bcd90c03c4 [live · llm_dynamic]` (`replay` in terminal too if helpful):
+  - Show Attempt #1 failing with `NameError: name 'math' is not defined` -> Attempt #2 self-healing + `2 passed in 2.04s` (`author_turn_closure: "ok"`).
+  - Show `cortensor_node_health.py` sorting `latencies: list[float]` and computing `p95_ms`, with Stage 3 live activation returning `{"status": "healthy", "p95_ms": 520.0, "sample_count": 4}` and manifest `"verified": true`.
+
+### 1:10 – 1:30 | Interactive Approval & Zero-Residue Deny (15s)
+- Run offline `echo --interactive-approve` answering `n` (`"n" | .\.venv\Scripts\python.exe -m minion_forge forge --mode echo --interactive-approve --goal "demo deny"`) and show zero plugin bundle written on disk, then point to Stage 1 `ALLOW` (attempts 1 & 2) + Stage 2 real LLM `DENY` on `probe_permission_boundary` in `forge-bcd90c03c4`.
+
+### 1:30 – 1:45 | Stage 2 Real Verifier Proof
+- In **Tab 2 / JSON**, show `tool_audit`: `check_plugin_safety`, `validate_plugin_manifest`, and `run_plugin_tests` (`2 passed in 1.98s`) executed inside `subagent()` + `Handoff`, not copied from Stage 1.
+
+### 1:45 – 2:00 | 10/10 Audit, Automated Suite & Upstream PR (`#940`)
+- Run `.\.venv\Scripts\python.exe -m pytest -v` (`11 passed`) and `.\.venv\Scripts\python.exe -m minion_forge audit` (`10/10 PASS`, `5` findings), then briefly click **Tab 4 — Upstream PR (#940)** (`8 passed`, `git apply --check` clean).
 
 ---
 

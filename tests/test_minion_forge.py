@@ -562,6 +562,32 @@ def test_deterministic_harness_supports_kwonly_async_and_p95_metric_contract(tmp
     assert kw_test["ok"] is True
     assert "2 passed" in kw_test["stdout"]
 
+    # 1b. Positional-only parameter tool (def f(x, /))
+    posonly_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.pos_probe.inspect', min_scope='READ_ONLY', idempotent=True)\n"
+        "def inspect_posonly(latencies: list[float], /) -> dict[str, Any]:\n"
+        "    return {'status': 'healthy', 'p95_ms': max(latencies) if latencies else 0.0}\n\n"
+        "class PosProbePlugin(Plugin):\n"
+        "    name = 'pos_probe'\n\n"
+        "REGISTRAR = build_registrar(inspect_posonly.tool_family_spec(module_id='pos_probe'))\n"
+    )
+    pos_root = tmp_path / "posonly"
+    pos_res = write_plugin_bundle_impl(
+        plugin_slug="pos_probe",
+        goal="Inspect positional-only p95 latency",
+        output_dir=str(pos_root),
+        plugin_code=posonly_py,
+        test_code="def test_placeholder() -> None:\n    assert True\n",
+        trusted_blueprint_tests=False,
+    )
+    assert pos_res["ok"] is True
+    pos_test = run_plugin_tests_impl(bundle_dir=pos_res["bundle_dir"])
+    assert pos_test["ok"] is True
+    assert "2 passed" in pos_test["stdout"]
+
     # 2. Async tool function (both deterministic pytest harness + runtime smoke invocation)
     async_py = (
         "from __future__ import annotations\n"
@@ -591,14 +617,14 @@ def test_deterministic_harness_supports_kwonly_async_and_p95_metric_contract(tmp
     assert act["ok"] is True
     assert act["smoke_output"] == {"status": "healthy", "p95_ms": 520.0}
 
-    # 3. p95/latency goal returning only {"status": "healthy"} without numeric metric fails deterministic contract
+    # 3. p95/latency goal returning an unrelated numeric key (count=1) without p95/latency key fails contract
     status_only_py = (
         "from __future__ import annotations\n"
         "from typing import Any\n"
         "from openminion.tools import Plugin, build_registrar, tool\n\n"
         "@tool(name='plugin.p95_probe.check', min_scope='READ_ONLY', idempotent=True)\n"
         "def check_p95(latencies: list[float]) -> dict[str, Any]:\n"
-        "    return {'status': 'healthy'}\n\n"
+        "    return {'status': 'healthy', 'count': 1}\n\n"
         "class P95ProbePlugin(Plugin):\n"
         "    name = 'p95_probe'\n\n"
         "REGISTRAR = build_registrar(check_p95.tool_family_spec(module_id='p95_probe'))\n"
@@ -615,4 +641,4 @@ def test_deterministic_harness_supports_kwonly_async_and_p95_metric_contract(tmp
     assert p95_res["ok"] is True
     p95_fail = run_plugin_tests_impl(bundle_dir=p95_res["bundle_dir"])
     assert p95_fail["ok"] is False
-    assert "Expected numeric p95/latency metric" in p95_fail["stdout"]
+    assert "Expected numeric p95/latency metric key" in p95_fail["stdout"]

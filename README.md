@@ -36,9 +36,9 @@
 ## Key Capabilities & Security Model in `v0.3.1`
 
 - **Dynamic LLM Code Authoring + Self-Healing Loop** (`workflow.py`): In `live` mode, OpenMinion's tool-free `Author Agent` drafts both `<slug>.py` and suggested test code. Failures from static linting, manifest discovery, or `pytest` feed back into fresh repair sessions (`max_attempts=3`), falling back to 3 Cortensor domain blueprints only if retries exhaust.
-  - *Honest Reliability Note*: The saved [`runs/sample_trace.json`](./runs/sample_trace.json) (`forge-8b74960ab6`) represents **1/1 live sample trace; not a statistical success-rate claim**. Small free-tier models such as `glm-4-flash` frequently succeed dynamically on single-metric goals, while complex multi-input prompts can require repairs or exhaust retries and fall back to `blueprint_fallback`. Every trace records `authored_by` honestly (`llm_dynamic`, `blueprint_fallback`, or `blueprint_echo`).
+  - *Honest Reliability Note*: The saved [`runs/sample_trace.json`](./runs/sample_trace.json) (`forge-bcd90c03c4`) represents **1/1 live sample trace; not a statistical success-rate claim**. Small free-tier models such as `glm-4-flash` frequently succeed dynamically on single-metric goals, while complex multi-input prompts can require repairs or exhaust retries and fall back to `blueprint_fallback`. Every trace records `authored_by` honestly (`llm_dynamic`, `blueprint_fallback`, or `blueprint_echo`).
 - **Deterministic Test Harness + Non-Executed LLM Tests** (`tools.py`):
-  - LLM-authored test bodies are **never executed** by `pytest`. For dynamic runs (`trusted_blueprint_tests=False`), MinionForge stores the LLM test draft as a non-executable review artifact (`llm_suggested_tests.py.txt`) and writes MinionForge's deterministic contract harness (`# MINIONFORGE_TRUSTED_TEST_HARNESS`) to `test_<slug>.py` — supporting positional, keyword-only (`*`), and `async def` (`asyncio.run`) tools, and verifying that `p95`/`latency` plugins return at least one numeric metric alongside status.
+  - LLM-authored test bodies are **never executed** by `pytest`. For dynamic runs (`trusted_blueprint_tests=False`), MinionForge stores the LLM test draft as a non-executable review artifact (`llm_suggested_tests.py.txt`) and writes MinionForge's deterministic contract harness (`# MINIONFORGE_TRUSTED_TEST_HARNESS`) to `test_<slug>.py` — supporting `positional-only` (`/`), `positional`, `keyword-only` (`*`), and `async def` (`asyncio.run`) tools, and verifying that `p95`/`latency` plugins return a numeric key containing `"p95"` or `"latency"` alongside status.
   - `run_plugin_tests_impl` refuses to run any `test_*.py` file missing the harness header or failing AST validation (`allow_untrusted_tests=False` default), strips API keys/secret environment variables before spawning `pytest`, and enforces `TimeoutExpired`.
 - **Best-Effort Static AST Pre-Check (`safety.py`)**:
   - Uses import/attribute/call allowlists and top-level structure checks across both plugin and test code before writing to disk (`typing` exact symbol allowlist without `get_type_hints`, no `pytest` import in generated tests, dunder names/subscripts forbidden except `__file__` in tests, `Path(...)` restricted to `Path(__file__)`, and no fixture arguments or arbitrary top-level calls).
@@ -53,23 +53,22 @@
   - Audited all 10 OpenMinion `0.1.25` building blocks on Windows 11 (`10/10 PASS`, `7` clean, `3` blocks with `5` documented findings in `runs/audit_report.json`).
   - Authored [`patches/openminion_pr_940.patch`](./patches/openminion_pr_940.patch) implementing a **partial mitigation** for process-owned non-UTF-8 interactive TTYs (covering `parse_args`, `_run_no_handler`, handlers, and error exits) plus lossless `ensure_ascii=True` JSON/JSONL fallback while intentionally keeping piped non-TTY streams strict (`8 passed` across `test_terminal_output_encoding.py` + `test_cli_main_signature_contract.py`; `git apply --check` clean).
 
-## Verified Live Interactive Run (`glm-4-flash`, `forge-8b74960ab6`)
+## Verified Live Interactive Run (`glm-4-flash`, `forge-bcd90c03c4`)
 
 Recorded in [`runs/sample_trace.json`](./runs/sample_trace.json) *(1/1 live sample trace; not a statistical success-rate claim)*:
-- **Version / Status**: `v0.3.1` / `completed` (`total_duration_ms: 170,445` — ~2m 50s on `glm-4-flash`)
+- **Version / Status**: `v0.3.1` / `completed` (`total_duration_ms: 347,489` — ~5m 47s on `glm-4-flash`, `author_turn_closure: "ok"`)
 - **Mode / Policy**: `live` / `glm-4-flash` / `approval_policy: "interactive"` (`--interactive-approve`, human `y` confirmed before disk write)
-- **Authoring Result**: **`authored_by: "llm_dynamic"`**, **`attempts_count: 1`** — dynamically authored `cortensor_node_health.py` (`check_health(p95: float)`) returning both `"status"` and `"p95_ms"`, passing MinionForge's deterministic contract & numeric metric test harness (`2 passed in 2.08s`).
-- **Closure Notice Transparency**: This run hit OpenMinion's intermittent `author_turn_closure: "unavailable"` prose message in Stage 1 (`reply_preview`), and completed cleanly because MinionForge determines pass/fail strictly from independent `approval_events`, `tool_audit`, Stage 2 verifier results, and Stage 3 activation (as documented in `verification_note`).
-- **Real Approval Events (`synthetic: false`, with `attempt` field)**:
-  - Stage 1 Builder: `ALLOW` Attempt #1 (`call_-7017707490552835025`) on `commit_staged_plugin_bundle`
-  - Stage 2 Verifier Subagent: `DENY` on `probe_permission_boundary` (`call_-7017710479850073818`, `"default: Confirmation denied. The action was not run."`)
-- **Stage 2 Real Verifier Tool Execution**: `verification_source: "live_subagent_tool_calls"`, `verifier_executed: true`, `stats.tool_calls: 3` (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests` -> `2 passed in 2.08s`). LLM suggested tests were saved solely as non-executable `llm_suggested_tests.py.txt`.
-- **Stage 3 Live `APIRuntime` Activation**: Registered `plugin.cortensor_node_health.check_health`; `ToolRegistry` lookup + direct handler smoke call `{"p95": 0.67}` -> `{"status": "healthy", "p95_ms": 0.67}`; manifest stamped `"verified": true` (`"by": "minion-forge-v0.3.1"`).
+- **Authoring & Self-Healing Result**: **`authored_by: "llm_dynamic"`**, **`attempts_count: 2`** — Attempt 1 dynamically wrote `cortensor_node_health.py` (`check_health(latencies: list[float], threshold_ms: float = 1000.0)`) and failed post-approval `pytest` (`NameError: name 'math' is not defined`); the self-healing loop automatically added `import math` on Attempt 2 and passed (`2 passed in 2.04s`).
+- **Real Approval Events (`synthetic: false`, with `attempt` field on both Stage 1 and Stage 2)**:
+  - Stage 1 Builder: `ALLOW` Attempt #1 (`call_-7017708727503420751`) and `ALLOW` Attempt #2 (`call_48ec041b5bc7437dbce29b7903f2499d_1`) on `commit_staged_plugin_bundle`
+  - Stage 2 Verifier Subagent: `DENY` Attempt #2 (`call_-7017707043876236626`) on `probe_permission_boundary` (`"default: Confirmation denied. The action was not run."`)
+- **Stage 2 Real Verifier Tool Execution**: `verification_source: "live_subagent_tool_calls"`, `verifier_executed: true`, `stats.tool_calls: 3` (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests` -> `2 passed in 1.98s`). LLM suggested tests were saved solely as non-executable `llm_suggested_tests.py.txt`. *(Note: Stage 2 `manifest_validation` reads pre-stamp `provenance_verified: false`; Stage 3 stamps `"verified": true` only after live activation succeeds.)*
+- **Stage 3 Live `APIRuntime` Activation**: Registered `plugin.cortensor_node_health.check_health`; `ToolRegistry` lookup + direct handler smoke call `{"latencies": [120.0, 260.0, 410.0, 520.0]}` -> **`{"status": "healthy", "p95_ms": 520.0, "sample_count": 4}`** (sorted `latencies`, computed `p95` internally); manifest stamped `"verified": true` (`"by": "minion-forge-v0.3.1"`).
 - **Stage 4 Memory & Posture**: `MemoryBundle` `memory_bundle.v1` roundtrip (`item_count=1`), `runtime_mode="brain"`, `106` built-in tools.
 
 ## Platform Support & Quickstart
 
-- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally); **Linux** (`Ubuntu`, Python `3.11` / `3.13` defined in `.github/workflows/ci.yml` — Linux/Python `3.11` validated via GitHub Actions CI matrix); **macOS untested**.
+- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally); **Linux & Python `3.11`/`3.13`** configured in `.github/workflows/ci.yml` (will run on GitHub Actions push); **macOS untested**.
 
 ### 1. Create Environment & Install
 

@@ -367,7 +367,7 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
             ):
                 tool_fn_name = node.name
                 is_async_tool = isinstance(node, ast.AsyncFunctionDef)
-                pos_args = list(node.args.args)
+                pos_args = list(node.args.posonlyargs) + list(node.args.args)
                 req_pos_count = max(0, len(pos_args) - len(node.args.defaults))
                 req_pos_args = pos_args[:req_pos_count]
 
@@ -404,7 +404,7 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
     )
     requires_numeric_metric = any(k in f"{slug} {goal}".lower() for k in ("p95", "latency"))
     metric_assert = (
-        '    assert any(isinstance(v, (int, float)) and not isinstance(v, bool) for v in out.values()), "Expected numeric p95/latency metric in returned dict"\n'
+        '    assert any(("p95" in str(k).lower() or "latency" in str(k).lower()) and isinstance(v, (int, float)) and not isinstance(v, bool) for k, v in out.items()), "Expected numeric p95/latency metric key in returned dict"\n'
         if requires_numeric_metric
         else ""
     )
@@ -754,7 +754,7 @@ def activate_plugin_in_runtime_impl(
                     )
                     smoke_output = spec.handler(smoke_input, None)
                     if inspect.iscoroutine(smoke_output):
-                        smoke_output = asyncio.run(smoke_output)
+                        smoke_output = asyncio.run(asyncio.wait_for(smoke_output, timeout=15.0))
                 return {
                     "ok": (plugin_slug in manifest_ids) and bool(registered_tools),
                     "manifest_registered": plugin_slug in manifest_ids,

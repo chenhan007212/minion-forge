@@ -58,7 +58,7 @@ PRESET_GOALS: list[dict[str, str]] = [
     {
         "id": "cortensor-node-health",
         "title": "Cortensor Node Health & p95 Monitor",
-        "goal": "Build a Cortensor node health and p95 latency monitor plugin",
+        "goal": "Build a Cortensor node health plugin with check_health(latencies: list[float], threshold_ms: float = 1000.0) that sorts latencies, computes p95_ms, and returns status, p95_ms, and sample_count",
     },
     {
         "id": "cortensor-poi-check",
@@ -402,6 +402,7 @@ def run_forge_workflow(
         approval_events.append(
             {
                 "stage": "stage2_verifier_subagent",
+                "attempt": current_attempt,
                 "tool_name": tool_name,
                 "approval_id": approval_id,
                 "decision": "ALLOW" if allowed else "DENY",
