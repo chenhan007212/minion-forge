@@ -156,6 +156,8 @@ FORBIDDEN_METHOD_NAMES = frozenset(
         "execv",
         "remove",
         "open",
+        "format",
+        "format_map",
     }
 )
 
@@ -192,6 +194,7 @@ FORBIDDEN_ATTR_NAMES = frozenset(
         "im_func",
         "im_self",
         "im_class",
+        "format",
         "format_map",
         *FORBIDDEN_IMPORT_SYMBOLS,
     }
