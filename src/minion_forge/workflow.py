@@ -58,7 +58,7 @@ PRESET_GOALS: list[dict[str, str]] = [
     {
         "id": "cortensor-node-health",
         "title": "Cortensor Node Health & p95 Monitor",
-        "goal": "Build a Cortensor node health plugin with check_health(latencies: list[float], threshold_ms: float = 1000.0) that sorts latencies, computes p95_ms, and returns status, p95_ms, and sample_count",
+        "goal": "Build a Cortensor node health plugin with check_health(latencies: list[float], threshold_ms: float = 1000.0) that handles empty latencies by returning status='no_data', p95_ms=None, sample_count=0, and otherwise sorts latencies, computes p95_ms, and returns status, p95_ms, and sample_count",
     },
     {
         "id": "cortensor-poi-check",
@@ -134,6 +134,26 @@ def _preserve_code_indentation_workaround() -> Iterator[None]:
             _om_message_payloads._sanitize_visible_assistant_text = orig
 
 
+def _sanitize_preview_text(
+    text: str,
+    *,
+    limit: int,
+    api_key: str = "",
+    extra_roots: tuple[Path, ...] = (),
+) -> str:
+    """Scrub secrets and local paths before truncating preview text."""
+    cleaned = redact_secrets(str(text or ""), (api_key,))
+    cleaned = redact_paths(cleaned, extra_roots=extra_roots)
+    if len(cleaned) <= limit:
+        return cleaned
+    head = cleaned[:limit]
+    search_start = max(0, limit - 40)
+    last_space = head.rfind(" ", search_start)
+    if last_space > search_start:
+        head = head[:last_space]
+    return head.rstrip() + "..."
+
+
 def _build_dynamic_author_prompt(*, slug: str, goal: str) -> str:
     class_name = "".join(part.capitalize() for part in slug.split("_") if part) + "Plugin"
     return (
@@ -149,6 +169,7 @@ def _build_dynamic_author_prompt(*, slug: str, goal: str) -> str:
         f"implement real computation (NO placeholder constants, NO TODOs), use a clear explicit threshold for any status classification "
         f"(e.g. for latency health: `'healthy'` when `p95 < 1000.0` and `'degraded'` when `p95 >= 1000.0`), and return a `dict[str, Any]` "
         f"containing BOTH `'status'` AND the computed numeric metric (e.g. `return {{'status': 'healthy', 'p95_ms': round(p95, 2)}}`). "
+        f"Handle empty list inputs safely without IndexError: if a latency list is empty, return {{'status': 'no_data', 'p95_ms': None, 'sample_count': 0}}. "
         f"For percentiles on short lists, index the sorted list directly (e.g. `ordered = sorted(vals); p95 = ordered[min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)]` — if you use `math.ceil(...)`, include `import math` at the top of Block 1!) — do NOT use `statistics.quantiles`.\n"
         f"3. Minimal `Plugin` subclass containing ONLY `name = '{slug}'` and ZERO methods "
         f"(e.g. `class {class_name}(Plugin):` with body `name = '{slug}'`).\n"
@@ -494,8 +515,11 @@ def run_forge_workflow(
                             else "openminion.turn-stream.v1"
                         ),
                         "telemetry": telemetry_dict,
-                        "reply_preview": redact_secrets(
-                            intake_resp.final_text[:240], (settings.api_key,)
+                        "reply_preview": _sanitize_preview_text(
+                            intake_resp.final_text,
+                            limit=240,
+                            api_key=settings.api_key,
+                            extra_roots=(generated_root, settings.runs_dir),
                         ),
                     }
                 )
@@ -677,8 +701,10 @@ def run_forge_workflow(
                             f"Verification failed on attempt {attempt_idx} for plugin '{resolved_slug}':\n"
                             f"{verification_state['error_summary']}\n\n"
                             f"Fix the exact error shown above in Block 1 ({resolved_slug}.py) — for example, if NameError/ImportError occurred "
-                            f"(such as missing 'import math'), ADD that missing import at the top of Block 1; if a numeric metric assertion failed, "
-                            f"return `'p95_ms': round(p95, 2)` alongside `'status'` in the returned dict! Do NOT return identical broken code.\n\n"
+                            f"(such as missing 'import math'), ADD that missing import at the top of Block 1; if empty-list or single-element "
+                            f"boundary tests failed, guard `if not latencies: return {{\"status\": \"no_data\", \"p95_ms\": None, \"sample_count\": 0}}` "
+                            f"and compute `p95` directly from the input list (so `[120.0]` returns `p95_ms == 120.0`, never hardcoded constants); "
+                            f"and return `'p95_ms': round(p95, 2)` alongside `'status'` in the returned dict! Do NOT return identical broken code.\n\n"
                             f"--- CURRENT {resolved_slug}.py ---\n{plugin_code}\n\n"
                             f"--- CURRENT test_{resolved_slug}.py ---\n{test_code}\n\n"
                             f"Reply with ONLY two fenced ```python blocks: Block 1 ({resolved_slug}.py) and Block 2 (test_{resolved_slug}.py). "
@@ -812,7 +838,12 @@ def run_forge_workflow(
                         "session_id": builder.session_id,
                         "thread_id": builder_thread_id,
                         "stats": builder_stats_total,
-                        "reply_preview": redact_secrets(last_builder_reply[:300], (settings.api_key,)),
+                        "reply_preview": _sanitize_preview_text(
+                            last_builder_reply,
+                            limit=300,
+                            api_key=settings.api_key,
+                            extra_roots=(generated_root, settings.runs_dir),
+                        ),
                     }
                 )
 
@@ -981,8 +1012,11 @@ def run_forge_workflow(
                             "manifest_validation": s2_manifest,
                             "pytest_result": s2_pytest,
                             "stats": verifier_stats,
-                            "reply_preview": redact_secrets(
-                                last_verifier_reply[:300], (settings.api_key,)
+                            "reply_preview": _sanitize_preview_text(
+                                last_verifier_reply,
+                                limit=300,
+                                api_key=settings.api_key,
+                                extra_roots=(generated_root, settings.runs_dir),
                             ),
                         }
                     )
@@ -997,7 +1031,7 @@ def run_forge_workflow(
                         timeline.append(
                             {
                                 "stage": "3_live_plugin_activation",
-                                "api": "APIRuntime(enabled_plugins=[slug]) + ToolRegistry.get() smoke call",
+                                "api": "APIRuntime(enabled_plugins=[slug]) + ToolRegistry lookup + direct handler smoke call",
                                 "duration_ms": int((time.perf_counter() - t3) * 1000),
                                 "activation": live_activation,
                             }

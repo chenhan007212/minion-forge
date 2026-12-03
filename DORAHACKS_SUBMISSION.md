@@ -16,9 +16,9 @@ A self-healing OpenMinion `0.1` dynamic plugin forge with deterministic contract
    - In `live` mode, OpenMinion's `Author Agent` drafts original `<slug>.py` and suggested test code in memory.
    - `safety.py` performs a best-effort static AST pre-check across **both** files **before** touching disk *(explicitly scoped as a bypassable static pre-check in CPython, not an OS security boundary)*.
    - Stage 1B requires `approval_callback` `ALLOW` (`--interactive-approve` prompts on `stdin` for human sign-off; default `policy_auto` runs non-interactive policy confirmation; `DENY` or `stdin` `EOF` halts before disk write or `pytest`).
-   - LLM-authored `test_code` is **never auto-executed** — it is written only as non-executable review text (`llm_suggested_tests.py.txt`), while `pytest` runs MinionForge's deterministic `# MINIONFORGE_TRUSTED_TEST_HARNESS` contract harness in an API-key-stripped subprocess with timeout protection (supporting positional-only `/`, positional, keyword-only `*`, and `async def` tools, and enforcing numeric `p95`/`latency` keys on latency/p95 plugins; verified live in `runs/sample_trace.json`: `forge-bcd90c03c4` caught `NameError: name 'math' is not defined` on Attempt 1, self-healed on Attempt 2, and passed `2 passed in 2.04s` with `author_turn_closure: "ok"`).
-3. **Stage 2 — Real `subagent()` Verifier + Permission Boundary Probe**: Invokes `subagent()` + `Handoff` with allowlisted tools (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests`, `probe_permission_boundary`), records real verifier tool execution in `tool_audit_sink` (`2 passed in 1.98s`, no Stage 1 copying), and confirms dangerous tool calls are blocked (`DENY` -> `"default: Confirmation denied. The action was not run."`).
-4. **Stage 3 — Live `APIRuntime` Plugin Activation & Manifest Verification Stamp**: Loads the checksum-stamped bundle into a fresh `APIRuntime(enabled_plugins=[slug])`, performs a `ToolRegistry` lookup (`rt.tools.get(...)`) + direct handler smoke invocation (`plugin.cortensor_node_health.check_health` with `{"latencies": [120.0, 260.0, 410.0, 520.0]}` -> `{"status": "healthy", "p95_ms": 520.0, "sample_count": 4}`), and stamps `provenance.verified = true` (`"by": "minion-forge-v0.3.1"`).
+   - LLM-authored `test_code` is **never auto-executed** — it is written only as non-executable review text (`llm_suggested_tests.py.txt`), while `pytest` runs MinionForge's deterministic `# MINIONFORGE_TRUSTED_TEST_HARNESS` contract harness in an API-key-stripped subprocess with timeout protection (supporting positional-only `/`, positional, keyword-only `*`, and `async def` tools, enforcing numeric `p95`/`latency` keys on non-empty latency runs, and validating `[] -> no_data/None` plus `[120.0] -> 120.0` boundary contracts; verified live in `runs/sample_trace.json`: `forge-0e09bf989e` caught `NameError: name 'math' is not defined` on Attempt 1, self-healed on Attempt 2, and passed `4 passed in 2.08s`).
+3. **Stage 2 — Real `subagent()` Verifier + Permission Boundary Probe**: Invokes `subagent()` + `Handoff` with allowlisted tools (`check_plugin_safety`, `validate_plugin_manifest`, `run_plugin_tests`, `probe_permission_boundary`), records real verifier tool execution in `tool_audit_sink` (`4 passed in 1.99s`, no Stage 1 copying), and confirms dangerous tool calls are blocked (`DENY` -> `"default: Confirmation denied. The action was not run."`).
+4. **Stage 3 — Live `APIRuntime` Plugin Activation & Manifest Verification Stamp**: Loads the checksum-stamped bundle into a fresh `APIRuntime(enabled_plugins=[slug])`, performs a `ToolRegistry lookup + direct handler smoke call` (`plugin.cortensor_node_health.check_health` with `{"latencies": [120.0, 260.0, 410.0, 520.0]}` -> `{"status": "healthy", "p95_ms": 520.0, "sample_count": 4}`, plus structured `activation_failed` async timeout handling), and stamps `provenance.verified = true` (`"by": "minion-forge-v0.3.1"`).
 5. **Stage 4 — Memory Portability, Redaction & Web Studio (`MemoryBundle` + `runtime_posture`)**: Roundtrips run state via `MemoryBundle` (`memory_bundle.v1`), snapshots posture (`106` built-in tools), scrubs secrets and local paths (`redact_secrets` + `redact_paths`), and renders everything in a CSRF-hardened 4-tab Web Studio.
 
 ### Building Blocks Tested & Key Upstream Contributions
@@ -44,19 +44,19 @@ Record at 1080p or 720p (`demo.mp4` or unlisted YouTube/Loom). **NEVER open `.en
 - Show top 5-stage SVG in Studio (`http://127.0.0.1:8765`, launched via `.\.venv\Scripts\python.exe -m minion_forge ui`).
 - Point out: LLM test bodies are **never auto-executed** (`llm_suggested_tests.py.txt`), only MinionForge's deterministic harness runs after human `ALLOW`.
 
-### 0:35 – 1:10 | Self-Healing + Computed p95 Evidence (`forge-bcd90c03c4`)
-- In **Tab 1 & Tab 2**, select `forge-bcd90c03c4 [live · llm_dynamic]` (`replay` in terminal too if helpful):
-  - Show Attempt #1 failing with `NameError: name 'math' is not defined` -> Attempt #2 self-healing + `2 passed in 2.04s` (`author_turn_closure: "ok"`).
-  - Show `cortensor_node_health.py` sorting `latencies: list[float]` and computing `p95_ms`, with Stage 3 live activation returning `{"status": "healthy", "p95_ms": 520.0, "sample_count": 4}` and manifest `"verified": true`.
+### 0:35 – 1:10 | Self-Healing + Computed p95 Evidence (`forge-0e09bf989e`)
+- In **Tab 1 & Tab 2**, select `forge-0e09bf989e [live · llm_dynamic]` (`replay` in terminal too if helpful):
+  - Show Attempt #1 failing with `NameError: name 'math' is not defined` -> Attempt #2 self-healing + `4 passed in 2.08s` (covering manifest, smoke, `[] -> no_data`, and `[120.0] -> 120.0`).
+  - Show `cortensor_node_health.py` handling empty `[]` safely, sorting `latencies: list[float]`, and computing `p95_ms`, with Stage 3 live activation returning `{"status": "healthy", "p95_ms": 520.0, "sample_count": 4}` and manifest `"verified": true`.
 
 ### 1:10 – 1:30 | Interactive Approval & Zero-Residue Deny (15s)
-- Run offline `echo --interactive-approve` answering `n` (`"n" | .\.venv\Scripts\python.exe -m minion_forge forge --mode echo --interactive-approve --goal "demo deny"`) and show zero plugin bundle written on disk, then point to Stage 1 `ALLOW` (attempts 1 & 2) + Stage 2 real LLM `DENY` on `probe_permission_boundary` in `forge-bcd90c03c4`.
+- Run offline `echo --interactive-approve` answering `n` (`"n" | .\.venv\Scripts\python.exe -m minion_forge forge --mode echo --interactive-approve --goal "demo deny"`) and show zero plugin bundle written on disk, then point to Stage 1 `ALLOW` (attempts 1 & 2) + Stage 2 real LLM `DENY` on `probe_permission_boundary` in `forge-0e09bf989e`.
 
 ### 1:30 – 1:45 | Stage 2 Real Verifier Proof
-- In **Tab 2 / JSON**, show `tool_audit`: `check_plugin_safety`, `validate_plugin_manifest`, and `run_plugin_tests` (`2 passed in 1.98s`) executed inside `subagent()` + `Handoff`, not copied from Stage 1.
+- In **Tab 2 / JSON**, show `tool_audit`: `check_plugin_safety`, `validate_plugin_manifest`, and `run_plugin_tests` (`4 passed in 1.99s`) executed inside `subagent()` + `Handoff`, not copied from Stage 1.
 
 ### 1:45 – 2:00 | 10/10 Audit, Automated Suite & Upstream PR (`#940`)
-- Run `.\.venv\Scripts\python.exe -m pytest -v` (`11 passed`) and `.\.venv\Scripts\python.exe -m minion_forge audit` (`10/10 PASS`, `5` findings), then briefly click **Tab 4 — Upstream PR (#940)** (`8 passed`, `git apply --check` clean).
+- Run `.\.venv\Scripts\python.exe -m pytest -v` (`12 passed`) and `.\.venv\Scripts\python.exe -m minion_forge audit` (`10/10 PASS`, `5` findings), then briefly click **Tab 4 — Upstream PR (#940)** (`8 passed`, `git apply --check` clean).
 
 ---
 
@@ -68,8 +68,11 @@ Record at 1080p or 720p (`demo.mp4` or unlisted YouTube/Loom). **NEVER open `.en
    - Follow its branch flow: create developer branch `dev-chenhan007212` from `main`, create a feature branch, export **tracked files only** via `git archive` (run from inside your local `minion-forge` repository directory), merge back into `dev-chenhan007212`, and open the PR from `dev-chenhan007212` -> `cortensor/community-projects:main`:
      ```powershell
      $FORK_DIR = (Resolve-Path "..\community-projects").Path
-     mkdir "$FORK_DIR\apps\minion-forge"
-     git archive HEAD | tar -x -C "$FORK_DIR\apps\minion-forge"
+     $ZIP_PATH = Join-Path $FORK_DIR "apps\minion-forge.zip"
+     New-Item -ItemType Directory -Force -Path "$FORK_DIR\apps\minion-forge" | Out-Null
+     git archive --format=zip -o $ZIP_PATH HEAD
+     Expand-Archive -Path $ZIP_PATH -DestinationPath "$FORK_DIR\apps\minion-forge" -Force
+     Remove-Item $ZIP_PATH
      ```
    - Keep `apps/minion-forge/PROJECTS.yml` and `apps/minion-forge/LICENSE.md` matching the `apps/hello-world-bot/` template inside `cortensor/community-projects` (`main` currently has no root `PROJECTS.yml`); verify `.env` is absent with `git status --short`, and ask maintainers in the PR description whether a root `PROJECTS.yml` entry is needed before adding one.
    - Suggested PR title: `[Hackathon #5] feat(apps): add minion-forge (v0.3.1, MIT, openminion==0.1.25)`

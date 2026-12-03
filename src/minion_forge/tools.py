@@ -99,7 +99,7 @@ from openminion.tools import Plugin, build_registrar, tool
 def evaluate_node_health(latencies_ms: list[float], error_count: int = 0) -> dict[str, Any]:
     """Compute p50/p95 latency and Cortensor node health status from latency samples."""
     if not latencies_ms:
-        return {{"status": "unknown", "sample_count": 0, "p50_ms": 0.0, "p95_ms": 0.0, "error_rate": 0.0}}
+        return {{"status": "no_data", "sample_count": 0, "p50_ms": None, "p95_ms": None, "error_rate": 0.0}}
     ordered = sorted(float(v) for v in latencies_ms)
     n = len(ordered)
     p50 = ordered[int(0.50 * (n - 1))]
@@ -153,6 +153,12 @@ def test_evaluate_node_health_healthy_and_degraded() -> None:
     degraded = module.evaluate_node_health([500.0, 3100.0], error_count=1)
     assert degraded["status"] == "degraded"
     assert math.isclose(degraded["error_rate"], 0.5)
+    empty = module.evaluate_node_health([], error_count=0)
+    assert empty["status"] == "no_data"
+    assert empty["p95_ms"] is None
+    assert empty["sample_count"] == 0
+    single = module.evaluate_node_health([120.0], error_count=0)
+    assert single["p95_ms"] == 120.0
 '''
     return plugin_py, test_py
 
@@ -350,10 +356,17 @@ def _sample_value_for_type_name(type_text: str, arg_name: str) -> Any:
     return 120.0
 
 
+def _format_call_args(arg_specs: list[tuple[str | None, Any]]) -> str:
+    return ", ".join(
+        repr(val) if key is None else f"{key}={val!r}"
+        for key, val in arg_specs
+    )
+
+
 def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str = "") -> str:
     """Build MinionForge's deterministic contract test harness without executing LLM test_code."""
     tool_fn_name = ""
-    call_args_repr = ""
+    arg_specs: list[tuple[str | None, Any]] = []
     is_async_tool = False
     try:
         tree = ast.parse(plugin_code)
@@ -377,31 +390,42 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
                     arg for arg, default_node in zip(kw_only_args, kw_defaults) if default_node is None
                 ]
 
-                arg_parts: list[str] = []
                 if req_pos_args or req_kw_args:
                     for arg in req_pos_args:
                         ann_text = ast.unparse(arg.annotation) if arg.annotation is not None else ""
-                        arg_parts.append(repr(_sample_value_for_type_name(ann_text, arg.arg)))
+                        arg_specs.append((None, _sample_value_for_type_name(ann_text, arg.arg)))
                     for arg in req_kw_args:
                         ann_text = ast.unparse(arg.annotation) if arg.annotation is not None else ""
-                        arg_parts.append(f"{arg.arg}={_sample_value_for_type_name(ann_text, arg.arg)!r}")
+                        arg_specs.append((arg.arg, _sample_value_for_type_name(ann_text, arg.arg)))
                 elif pos_args:
                     first_arg = pos_args[0]
                     ann_text = ast.unparse(first_arg.annotation) if first_arg.annotation is not None else ""
-                    arg_parts.append(repr(_sample_value_for_type_name(ann_text, first_arg.arg)))
+                    arg_specs.append((None, _sample_value_for_type_name(ann_text, first_arg.arg)))
                 elif kw_only_args:
                     first_kw = kw_only_args[0]
                     ann_text = ast.unparse(first_kw.annotation) if first_kw.annotation is not None else ""
-                    arg_parts.append(f"{first_kw.arg}={_sample_value_for_type_name(ann_text, first_kw.arg)!r}")
-                call_args_repr = ", ".join(arg_parts)
+                    arg_specs.append((first_kw.arg, _sample_value_for_type_name(ann_text, first_kw.arg)))
                 break
 
-    async_import = "from asyncio import run as _asyncio_run\n" if is_async_tool else ""
-    invoke_expr = (
-        f"_asyncio_run(module.{tool_fn_name}({call_args_repr}))"
-        if is_async_tool
-        else f"module.{tool_fn_name}({call_args_repr})"
+    def _invoke(args_repr: str) -> str:
+        if is_async_tool:
+            return f"_asyncio_run(module.{tool_fn_name}({args_repr}))"
+        return f"module.{tool_fn_name}({args_repr})"
+
+    call_args_repr = _format_call_args(arg_specs)
+    list_arg_idx = next(
+        (
+            idx
+            for idx, (_, val) in enumerate(arg_specs)
+            if isinstance(val, list)
+            and bool(val)
+            and all(isinstance(elem, (int, float)) and not isinstance(elem, bool) for elem in val)
+        ),
+        None,
     )
+
+    async_import = "from asyncio import run as _asyncio_run\n" if is_async_tool else ""
+    invoke_expr = _invoke(call_args_repr)
     requires_numeric_metric = any(k in f"{slug} {goal}".lower() for k in ("p95", "latency"))
     metric_assert = (
         '    assert any(("p95" in str(k).lower() or "latency" in str(k).lower()) and isinstance(v, (int, float)) and not isinstance(v, bool) for k, v in out.items()), "Expected numeric p95/latency metric key in returned dict"\n'
@@ -419,6 +443,39 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
         if tool_fn_name
         else f"def test_tool_deterministic_smoke() -> None:\n    assert True\n"
     )
+
+    boundary_blocks = ""
+    if tool_fn_name and requires_numeric_metric and list_arg_idx is not None:
+        empty_specs = list(arg_specs)
+        empty_specs[list_arg_idx] = (arg_specs[list_arg_idx][0], [])
+        empty_invoke = _invoke(_format_call_args(empty_specs))
+
+        sample_elem = arg_specs[list_arg_idx][1]
+        single_val: list[int | float] = (
+            [120] if all(isinstance(elem, int) and not isinstance(elem, bool) for elem in sample_elem) else [120.0]
+        )
+        single_specs = list(arg_specs)
+        single_specs[list_arg_idx] = (arg_specs[list_arg_idx][0], single_val)
+        single_invoke = _invoke(_format_call_args(single_specs))
+
+        boundary_blocks = (
+            "\n\n"
+            "def test_empty_latencies_boundary() -> None:\n"
+            "    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
+            "    module = load_plugin_module(discovered[0])\n"
+            f"    out = {empty_invoke}\n"
+            "    assert isinstance(out, dict)\n"
+            '    assert str(out.get("status", "")).lower() == "no_data", f"Expected status=\'no_data\' for empty latencies, got {out!r}"\n'
+            '    metric_vals = [v for k, v in out.items() if "p95" in str(k).lower() or "latency" in str(k).lower()]\n'
+            '    assert bool(metric_vals) and all(v is None for v in metric_vals), f"Expected None p95/latency metric for empty latencies, got {out!r}"\n\n\n'
+            "def test_single_latency_boundary() -> None:\n"
+            "    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
+            "    module = load_plugin_module(discovered[0])\n"
+            f"    out = {single_invoke}\n"
+            "    assert isinstance(out, dict)\n"
+            '    assert any(("p95" in str(k).lower() or "latency" in str(k).lower()) and isinstance(v, (int, float)) and not isinstance(v, bool) and abs(float(v) - 120.0) < 1e-6 for k, v in out.items()), f"Expected single-element [120.0] p95/latency metric == 120.0, got {out!r}"\n'
+        )
+
     return (
         f"{TRUSTED_TEST_HARNESS_HEADER}\n"
         f'"""Deterministic contract test harness generated by MinionForge (LLM test_code is never executed)."""\n\n'
@@ -439,6 +496,7 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
         f"    module = load_plugin_module(discovered[0])\n"
         f'    assert hasattr(module, "REGISTRAR")\n\n\n'
         f"{smoke_block}"
+        f"{boundary_blocks}"
     )
 
 
@@ -465,13 +523,17 @@ def write_plugin_bundle_impl(
     test_safety = inspect_generated_test_source(test_code, plugin_slug=safe_slug)
     combined_errors = [*safety["errors"], *test_safety["errors"]]
     if not safety["safe"] or not test_safety["safe"]:
-        return {
+        fail_payload: dict[str, Any] = {
             "ok": False,
             "plugin_slug": safe_slug,
             "safety": safety,
-            "test_safety": test_safety,
             "error": "; ".join(combined_errors),
         }
+        if trusted_blueprint_tests:
+            fail_payload["test_safety"] = test_safety
+        else:
+            fail_payload["llm_suggested_test_safety"] = test_safety
+        return fail_payload
 
     root = Path(output_dir).resolve()
     bundle_dir = root / safe_slug
@@ -515,6 +577,7 @@ def write_plugin_bundle_impl(
         str(skill_path),
         str(test_path),
     ]
+    deterministic_test_safety: dict[str, Any] | None = None
     if trusted_blueprint_tests:
         test_path.write_text(test_code, encoding="utf-8")
     else:
@@ -523,24 +586,30 @@ def write_plugin_bundle_impl(
             plugin_code=plugin_code,
             goal=goal,
         )
+        deterministic_test_safety = inspect_generated_test_source(deterministic_tests, plugin_slug=safe_slug)
         test_path.write_text(deterministic_tests, encoding="utf-8")
         suggested_path = bundle_dir / "llm_suggested_tests.py.txt"
         suggested_path.write_text(test_code, encoding="utf-8")
         files_written.append(str(suggested_path))
 
-    return {
+    result_payload: dict[str, Any] = {
         "ok": True,
         "plugin_slug": safe_slug,
         "bundle_dir": str(bundle_dir),
         "plugin_root": str(root),
         "checksum": f"sha256:{checksum}",
         "safety": safety,
-        "test_safety": test_safety,
         "test_execution_policy": (
             "trusted_blueprint_harness" if trusted_blueprint_tests else "deterministic_contract_harness"
         ),
         "files": files_written,
     }
+    if trusted_blueprint_tests:
+        result_payload["test_safety"] = test_safety
+    else:
+        result_payload["deterministic_test_safety"] = deterministic_test_safety
+        result_payload["llm_suggested_test_safety"] = test_safety
+    return result_payload
 
 
 def mark_manifest_verified(
@@ -718,6 +787,7 @@ def activate_plugin_in_runtime_impl(
     plugin_root: str,
     plugin_slug: str,
     smoke_args: dict[str, Any] | None = None,
+    smoke_timeout_seconds: float = 15.0,
 ) -> dict[str, Any]:
     """Load the forged plugin inside a fresh APIRuntime and invoke its registered tool."""
     resolved_root = str(Path(plugin_root).resolve())
@@ -754,9 +824,25 @@ def activate_plugin_in_runtime_impl(
                     )
                     smoke_output = spec.handler(smoke_input, None)
                     if inspect.iscoroutine(smoke_output):
-                        smoke_output = asyncio.run(asyncio.wait_for(smoke_output, timeout=15.0))
+                        try:
+                            smoke_output = asyncio.run(
+                                asyncio.wait_for(smoke_output, timeout=smoke_timeout_seconds)
+                            )
+                        except TimeoutError:
+                            return {
+                                "ok": False,
+                                "timed_out": True,
+                                "error": f"Smoke tool '{smoke_tool}' timed out after {smoke_timeout_seconds}s",
+                                "manifest_registered": plugin_slug in manifest_ids,
+                                "loaded_manifests": manifest_ids,
+                                "registered_tool_names": registered_tools,
+                                "smoke_tool": smoke_tool,
+                                "smoke_input": smoke_input,
+                                "smoke_output": None,
+                            }
                 return {
                     "ok": (plugin_slug in manifest_ids) and bool(registered_tools),
+                    "timed_out": False,
                     "manifest_registered": plugin_slug in manifest_ids,
                     "loaded_manifests": manifest_ids,
                     "registered_tool_names": registered_tools,

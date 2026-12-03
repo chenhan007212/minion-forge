@@ -208,7 +208,7 @@
       <div class="forge-form">
         <div class="preset-row" id="preset-row"></div>
         <div class="controls-row">
-          <input type="text" id="goal-input" value="Build a Cortensor node health and p95 latency monitor plugin" aria-label="Plugin builder goal" />
+          <input type="text" id="goal-input" value="Build a Cortensor node health plugin with check_health(latencies: list[float], threshold_ms: float = 1000.0) that handles empty latencies by returning status='no_data', p95_ms=None, sample_count=0, and otherwise sorts latencies, computes p95_ms, and returns status, p95_ms, and sample_count" aria-label="Plugin builder goal" />
           <select id="mode-select" aria-label="Execution mode">
             <option value="echo">echo (deterministic offline)</option>
             <option value="live">live (free GLM / OpenAI-compatible)</option>
@@ -238,8 +238,8 @@
 
         <rect x="246" y="16" width="212" height="82" rx="10" fill="#182242" stroke="#818cf8" stroke-width="1.5" />
         <text x="258" y="42" fill="#e8eeff" font-size="12.5" font-weight="700">1. Dynamic Builder</text>
-        <text x="258" y="62" fill="#9fb0db" font-size="11">LLM writes plugin + pytest</text>
-        <text x="258" y="80" fill="#9fb0db" font-size="11">AST Safety + Namespace Lint</text>
+        <text x="258" y="62" fill="#9fb0db" font-size="11">LLM drafts plugin · Harness tests</text>
+        <text x="258" y="80" fill="#9fb0db" font-size="11">AST Pre-Check + Approval Gate</text>
         <line x1="458" y1="57" x2="486" y2="57" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
 
         <rect x="490" y="16" width="212" height="82" rx="10" fill="#182242" stroke="#fb7185" stroke-width="1.5" />

@@ -40,6 +40,7 @@ _ALLOWED_TYPING_EXPORTS = frozenset(
 )
 
 ALLOWED_PLUGIN_EXACT_FROM: dict[str, frozenset[str]] = {
+    "asyncio": frozenset({"sleep"}),
     "typing": _ALLOWED_TYPING_EXPORTS,
     "openminion.tools": frozenset({"Plugin", "build_registrar", "tool"}),
 }

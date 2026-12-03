@@ -1,4 +1,4 @@
-"""Automated test suite for MinionForge v0.3.0 (AST allowlist, approval gate, stripped-env pytest, UI security)."""
+"""Automated test suite for MinionForge v0.3.1 (AST allowlist, approval gate, deterministic boundary harness, UI security)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import urllib.request
 
 from minion_forge.cli import main as cli_main
 from minion_forge.config import (
+    PROJECT_ROOT,
     build_openminion_config,
     load_forge_settings,
     redact_paths,
@@ -34,6 +35,7 @@ from minion_forge.ui.server import create_studio_server
 from minion_forge.workflow import (
     _extract_fenced_python_blocks,
     _preserve_code_indentation_workaround,
+    _sanitize_preview_text,
     _verify_bundle_on_disk,
     run_forge_workflow,
 )
@@ -191,6 +193,14 @@ def test_generated_test_code_is_linted_and_blocks_rce(tmp_path: Path) -> None:
     )
     assert det_res["ok"] is True
     assert det_res["test_execution_policy"] == "deterministic_contract_harness"
+    assert "test_safety" not in det_res
+    assert "deterministic_test_safety" in det_res
+    assert "llm_suggested_test_safety" in det_res
+    assert det_res["deterministic_test_safety"]["test_functions"] == [
+        "test_manifest_discovery_and_checksum",
+        "test_tool_deterministic_smoke",
+    ]
+    assert det_res["llm_suggested_test_safety"]["test_functions"] == ["test_custom"]
     bundle = Path(det_res["bundle_dir"])
     assert (bundle / "llm_suggested_tests.py.txt").read_text(encoding="utf-8") == clean_llm_test
     assert "# MINIONFORGE_TRUSTED_TEST_HARNESS" in (bundle / "test_probe_safe.py").read_text(encoding="utf-8")
@@ -534,16 +544,42 @@ def test_fenced_extractor_indentation_and_path_redaction() -> None:
     assert home_json not in redacted
     assert "<HOME>" in redacted
 
+    # Redaction MUST happen BEFORE truncation so long workspace/run paths become placeholders cleanly
+    nested_run = PROJECT_ROOT / "runs" / "generated_plugins" / "forge-1234567890" / "cortensor_node_health"
+    long_reply = ("Check complete. " * 2) + f"Bundle directory: {nested_run} extra trailing info"
+    preview = _sanitize_preview_text(
+        long_reply,
+        limit=52,
+        api_key="sk-secret-key-999999",
+        extra_roots=(nested_run.parent.parent,),
+    )
+    assert str(PROJECT_ROOT) not in preview
+    assert str(Path.home()) not in preview
+    assert "<HOME>\\" not in preview
+    assert "<RUN_DIR>" in preview or preview.endswith("...")
+
 
 def test_deterministic_harness_supports_kwonly_async_and_p95_metric_contract(tmp_path: Path) -> None:
-    # 1. Keyword-only parameter tool
+    # 0. AST allowlist permits exact `from asyncio import sleep`, blocks blanket `import asyncio` or subprocess helpers
+    assert inspect_generated_plugin_source(
+        "from asyncio import sleep\nfrom openminion.tools import Plugin, build_registrar, tool\n"
+        "@tool(name='plugin.a.f')\nasync def f(latencies: list[float]) -> dict:\n    await sleep(0.01)\n    return {'status': 'healthy', 'p95_ms': 120.0}\n"
+        "class APlugin(Plugin):\n    name = 'a'\nREGISTRAR = build_registrar(f.tool_family_spec(module_id='a'))\n",
+        plugin_slug="a",
+    )["safe"] is True
+    assert inspect_generated_plugin_source("import asyncio\n", plugin_slug="a")["safe"] is False
+    assert inspect_generated_plugin_source("from asyncio import create_subprocess_exec\n", plugin_slug="a")["safe"] is False
+
+    # 1. Keyword-only parameter tool + boundary contract (4 passed)
     kw_py = (
         "from __future__ import annotations\n"
         "from typing import Any\n"
         "from openminion.tools import Plugin, build_registrar, tool\n\n"
         "@tool(name='plugin.kw_probe.inspect', min_scope='READ_ONLY', idempotent=True)\n"
         "def inspect_nodes(*, latencies: list[float]) -> dict[str, Any]:\n"
-        "    return {'status': 'healthy', 'p95_ms': max(latencies) if latencies else 0.0}\n\n"
+        "    if not latencies:\n"
+        "        return {'status': 'no_data', 'p95_ms': None, 'sample_count': 0}\n"
+        "    return {'status': 'healthy', 'p95_ms': max(latencies), 'sample_count': len(latencies)}\n\n"
         "class KwProbePlugin(Plugin):\n"
         "    name = 'kw_probe'\n\n"
         "REGISTRAR = build_registrar(inspect_nodes.tool_family_spec(module_id='kw_probe'))\n"
@@ -560,16 +596,18 @@ def test_deterministic_harness_supports_kwonly_async_and_p95_metric_contract(tmp
     assert kw_res["ok"] is True
     kw_test = run_plugin_tests_impl(bundle_dir=kw_res["bundle_dir"])
     assert kw_test["ok"] is True
-    assert "2 passed" in kw_test["stdout"]
+    assert "4 passed" in kw_test["stdout"]
 
-    # 1b. Positional-only parameter tool (def f(x, /))
+    # 1b. Positional-only parameter tool (def f(x, /)) + boundary contract (4 passed)
     posonly_py = (
         "from __future__ import annotations\n"
         "from typing import Any\n"
         "from openminion.tools import Plugin, build_registrar, tool\n\n"
         "@tool(name='plugin.pos_probe.inspect', min_scope='READ_ONLY', idempotent=True)\n"
         "def inspect_posonly(latencies: list[float], /) -> dict[str, Any]:\n"
-        "    return {'status': 'healthy', 'p95_ms': max(latencies) if latencies else 0.0}\n\n"
+        "    if not latencies:\n"
+        "        return {'status': 'no_data', 'p95_ms': None, 'sample_count': 0}\n"
+        "    return {'status': 'healthy', 'p95_ms': max(latencies), 'sample_count': len(latencies)}\n\n"
         "class PosProbePlugin(Plugin):\n"
         "    name = 'pos_probe'\n\n"
         "REGISTRAR = build_registrar(inspect_posonly.tool_family_spec(module_id='pos_probe'))\n"
@@ -586,16 +624,20 @@ def test_deterministic_harness_supports_kwonly_async_and_p95_metric_contract(tmp
     assert pos_res["ok"] is True
     pos_test = run_plugin_tests_impl(bundle_dir=pos_res["bundle_dir"])
     assert pos_test["ok"] is True
-    assert "2 passed" in pos_test["stdout"]
+    assert "4 passed" in pos_test["stdout"]
 
-    # 2. Async tool function (both deterministic pytest harness + runtime smoke invocation)
+    # 2. Async tool function using `await sleep(0.05)` + runtime smoke invocation (4 passed)
     async_py = (
         "from __future__ import annotations\n"
+        "from asyncio import sleep\n"
         "from typing import Any\n"
         "from openminion.tools import Plugin, build_registrar, tool\n\n"
         "@tool(name='plugin.async_probe.inspect', min_scope='READ_ONLY', idempotent=True)\n"
         "async def inspect_async(latencies: list[float]) -> dict[str, Any]:\n"
-        "    return {'status': 'healthy', 'p95_ms': max(latencies) if latencies else 0.0}\n\n"
+        "    await sleep(0.05)\n"
+        "    if not latencies:\n"
+        "        return {'status': 'no_data', 'p95_ms': None, 'sample_count': 0}\n"
+        "    return {'status': 'healthy', 'p95_ms': max(latencies), 'sample_count': len(latencies)}\n\n"
         "class AsyncProbePlugin(Plugin):\n"
         "    name = 'async_probe'\n\n"
         "REGISTRAR = build_registrar(inspect_async.tool_family_spec(module_id='async_probe'))\n"
@@ -612,12 +654,14 @@ def test_deterministic_harness_supports_kwonly_async_and_p95_metric_contract(tmp
     assert async_res["ok"] is True
     async_test = run_plugin_tests_impl(bundle_dir=async_res["bundle_dir"])
     assert async_test["ok"] is True
-    assert "2 passed" in async_test["stdout"]
+    assert "4 passed" in async_test["stdout"]
     act = activate_plugin_in_runtime_impl(plugin_root=str(async_root), plugin_slug="async_probe")
     assert act["ok"] is True
-    assert act["smoke_output"] == {"status": "healthy", "p95_ms": 520.0}
+    assert act["timed_out"] is False
+    assert act["smoke_output"] == {"status": "healthy", "p95_ms": 520.0, "sample_count": 4}
 
-    # 3. p95/latency goal returning an unrelated numeric key (count=1) without p95/latency key fails contract
+    # 3. Negative contract tests:
+    # (a) unrelated numeric key without p95/latency fails
     status_only_py = (
         "from __future__ import annotations\n"
         "from typing import Any\n"
@@ -642,3 +686,118 @@ def test_deterministic_harness_supports_kwonly_async_and_p95_metric_contract(tmp
     p95_fail = run_plugin_tests_impl(bundle_dir=p95_res["bundle_dir"])
     assert p95_fail["ok"] is False
     assert "Expected numeric p95/latency metric key" in p95_fail["stdout"]
+
+    # (b) unguarded empty list [] raising IndexError fails boundary harness
+    unguarded_empty_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.empty_crash.check', min_scope='READ_ONLY', idempotent=True)\n"
+        "def check_empty(latencies: list[float]) -> dict[str, Any]:\n"
+        "    ordered = sorted(latencies)\n"
+        "    return {'status': 'healthy', 'p95_ms': ordered[-1]}\n\n"
+        "class EmptyCrashPlugin(Plugin):\n"
+        "    name = 'empty_crash'\n\n"
+        "REGISTRAR = build_registrar(check_empty.tool_family_spec(module_id='empty_crash'))\n"
+    )
+    ec_res = write_plugin_bundle_impl(
+        plugin_slug="empty_crash",
+        goal="Build a Cortensor p95 latency plugin",
+        output_dir=str(tmp_path / "ec"),
+        plugin_code=unguarded_empty_py,
+        test_code="def test_placeholder() -> None:\n    assert True\n",
+        trusted_blueprint_tests=False,
+    )
+    ec_fail = run_plugin_tests_impl(bundle_dir=ec_res["bundle_dir"])
+    assert ec_fail["ok"] is False
+    assert "IndexError" in ec_fail["stdout"]
+
+    # (c) wrong empty-list contract (returning healthy/0.0 on []) fails boundary harness
+    wrong_empty_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.wrong_empty.check', min_scope='READ_ONLY', idempotent=True)\n"
+        "def check_wrong_empty(latencies: list[float]) -> dict[str, Any]:\n"
+        "    if not latencies:\n"
+        "        return {'status': 'healthy', 'p95_ms': 0.0}\n"
+        "    return {'status': 'healthy', 'p95_ms': max(latencies)}\n\n"
+        "class WrongEmptyPlugin(Plugin):\n"
+        "    name = 'wrong_empty'\n\n"
+        "REGISTRAR = build_registrar(check_wrong_empty.tool_family_spec(module_id='wrong_empty'))\n"
+    )
+    we_res = write_plugin_bundle_impl(
+        plugin_slug="wrong_empty",
+        goal="Build a Cortensor p95 latency plugin",
+        output_dir=str(tmp_path / "we"),
+        plugin_code=wrong_empty_py,
+        test_code="def test_placeholder() -> None:\n    assert True\n",
+        trusted_blueprint_tests=False,
+    )
+    we_fail = run_plugin_tests_impl(bundle_dir=we_res["bundle_dir"])
+    assert we_fail["ok"] is False
+    assert "Expected status='no_data' for empty latencies" in we_fail["stdout"]
+
+    # (d) hardcoded constant p95=520.0 fails single-element [120.0] boundary test
+    hardcoded_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.hardcoded_p95.check', min_scope='READ_ONLY', idempotent=True)\n"
+        "def check_hardcoded(latencies: list[float]) -> dict[str, Any]:\n"
+        "    if not latencies:\n"
+        "        return {'status': 'no_data', 'p95_ms': None}\n"
+        "    return {'status': 'healthy', 'p95_ms': 520.0}\n\n"
+        "class HardcodedP95Plugin(Plugin):\n"
+        "    name = 'hardcoded_p95'\n\n"
+        "REGISTRAR = build_registrar(check_hardcoded.tool_family_spec(module_id='hardcoded_p95'))\n"
+    )
+    hc_res = write_plugin_bundle_impl(
+        plugin_slug="hardcoded_p95",
+        goal="Build a Cortensor p95 latency plugin",
+        output_dir=str(tmp_path / "hc"),
+        plugin_code=hardcoded_py,
+        test_code="def test_placeholder() -> None:\n    assert True\n",
+        trusted_blueprint_tests=False,
+    )
+    hc_fail = run_plugin_tests_impl(bundle_dir=hc_res["bundle_dir"])
+    assert hc_fail["ok"] is False
+    assert "Expected single-element [120.0] p95/latency metric == 120.0" in hc_fail["stdout"]
+
+
+def test_stage3_async_smoke_timeout_returns_structured_failure(tmp_path: Path) -> None:
+    slow_py = (
+        "from __future__ import annotations\n"
+        "from asyncio import sleep\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.slow_probe.check', min_scope='READ_ONLY', idempotent=True)\n"
+        "async def check_slow(latencies: list[float]) -> dict[str, Any]:\n"
+        "    await sleep(2.0)\n"
+        "    if not latencies:\n"
+        "        return {'status': 'no_data', 'p95_ms': None}\n"
+        "    return {'status': 'healthy', 'p95_ms': max(latencies)}\n\n"
+        "class SlowProbePlugin(Plugin):\n"
+        "    name = 'slow_probe'\n\n"
+        "REGISTRAR = build_registrar(check_slow.tool_family_spec(module_id='slow_probe'))\n"
+    )
+    slow_root = tmp_path / "slow_root"
+    res = write_plugin_bundle_impl(
+        plugin_slug="slow_probe",
+        goal="Slow async smoke timeout probe",
+        output_dir=str(slow_root),
+        plugin_code=slow_py,
+        test_code="def test_placeholder() -> None:\n    assert True\n",
+        trusted_blueprint_tests=False,
+    )
+    assert res["ok"] is True
+
+    act = activate_plugin_in_runtime_impl(
+        plugin_root=str(slow_root),
+        plugin_slug="slow_probe",
+        smoke_timeout_seconds=0.15,
+    )
+    assert act["ok"] is False
+    assert act["timed_out"] is True
+    assert "timed out" in act["error"]
+    assert act["smoke_output"] is None
