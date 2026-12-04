@@ -1,24 +1,25 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 11c2c21..5f57def 100644
+index d1bc729..a3ade5f 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -16,6 +16,11 @@ This file tracks package-facing release notes for `openminion`.
-   security-repair child scope. Cleanup removes only its own matching binding,
-   preserving a newer child's binding (Refs #868).
+@@ -35,6 +35,12 @@ This file tracks package-facing release notes for `openminion`.
+   modified durable rows. The `expected_scope` replay and its consolidation error
+   are unchanged, and the Postgres store is not covered by this change (Refs #950).
  
 +- Guard process-owned non-UTF-8 interactive CLI TTYs with temporary
-+  ``errors="replace"`` across handler, bare interactive, and error-exit paths
-+  while keeping pipes, embedded calls, explicit encoding, and lossless
-+  ``ensure_ascii=True`` JSON/JSONL fallbacks intact (Refs #940).
++  `errors="replace"` across parse, bare interactive, handler, and error-exit
++  paths while preserving strict pipes, embedded calls, explicit operator
++  encoding via `EnvironmentConfig`, and strict preflight `ensure_ascii=True`
++  JSON/JSONL fallback without retry writes (Refs #940).
 +
  ## Current package line - 2026-12-02
  
  - The runtime manager kill switch persists typed `intervention_issued` records
 diff --git a/src/openminion/cli/main.py b/src/openminion/cli/main.py
-index 9bb3d8a..cd170b4 100644
+index 9bb3d8a..2b137bb 100644
 --- a/src/openminion/cli/main.py
 +++ b/src/openminion/cli/main.py
-@@ -262,62 +262,67 @@ def main(argv: Sequence[str] | None = None, *, owns_process: bool = False) -> in
+@@ -262,62 +262,69 @@ def main(argv: Sequence[str] | None = None, *, owns_process: bool = False) -> in
      handling and cleanup are never taken over.
      """
      parser = build_parser()
@@ -48,9 +49,11 @@ index 9bb3d8a..cd170b4 100644
 -            args,
 -            parser,
 +    early_machine_output = _argv_requests_machine_output(argv)
++    early_env_config = EnvironmentConfig.from_sources()
 +    with _process_terminal_output_boundary(
 +        owns_process=owns_process,
 +        machine_output=early_machine_output,
++        env_config=early_env_config,
 +    ):
 +        args = parser.parse_args(argv)
 +        if getattr(args, "command", None) and getattr(args, "add_dir", None):
@@ -137,12 +140,11 @@ index 9bb3d8a..cd170b4 100644
  
  
  _ABORT_EXIT_CODES: dict[int, int] = {signal.SIGINT: 130, signal.SIGTERM: 143}
-@@ -345,6 +350,75 @@ def _abort_on_signal(signum: int, _frame: object | None = None) -> None:
+@@ -345,6 +352,72 @@ def _abort_on_signal(signum: int, _frame: object | None = None) -> None:
          os._exit(code)
  
  
 +def _argv_requests_machine_output(argv: Sequence[str] | None) -> bool:
-+    """Return True when CLI args before ``--`` request ``--json`` or ``--jsonl``."""
 +    tokens = sys.argv[1:] if argv is None else list(argv)
 +    for token in tokens:
 +        if token == "--":
@@ -152,28 +154,26 @@ index 9bb3d8a..cd170b4 100644
 +    return False
 +
 +
-+def _has_explicit_operator_encoding() -> bool:
-+    """Return True when the caller configured console encoding explicitly."""
-+    if os.environ.get("PYTHONIOENCODING"):
++def _has_explicit_operator_encoding(env_config: EnvironmentConfig) -> bool:
++    # Respect explicit operator encoding settings; PYTHONUTF8=0 disables UTF-8.
++    if env_config.has("PYTHONIOENCODING"):
 +        return True
-+    raw_utf8 = os.environ.get("PYTHONUTF8")
-+    return raw_utf8 is not None and raw_utf8.strip() not in {"", "0"}
++    raw_utf8 = env_config.get("PYTHONUTF8", "").strip()
++    return bool(raw_utf8 and raw_utf8 != "0")
 +
 +
 +@contextmanager
 +def _process_terminal_output_boundary(
-+    *, owns_process: bool, machine_output: bool
++    *,
++    owns_process: bool,
++    machine_output: bool,
++    env_config: EnvironmentConfig,
 +) -> Iterator[None]:
-+    """Use replace error handling on non-UTF-8 interactive TTYs owned by the CLI.
-+
-+    Preserves caller-supplied embedded streams (``owns_process=False``), machine
-+    JSON/JSONL output, redirected/piped streams, and explicit operator encoding
-+    settings (``PYTHONIOENCODING`` or non-zero ``PYTHONUTF8``).
-+    """
++    """Relax strict non-UTF-8 interactive TTYs only for process-owned human output."""
 +    if (
 +        not owns_process
 +        or machine_output
-+        or _has_explicit_operator_encoding()
++        or _has_explicit_operator_encoding(env_config)
 +    ):
 +        yield
 +        return
@@ -213,7 +213,7 @@ index 9bb3d8a..cd170b4 100644
  @contextmanager
  def _cancel_on_signal(owns_process: bool = False) -> Iterator[None]:
      """Install prompt-exit handlers only when this invocation owns the process."""
-@@ -399,7 +473,9 @@ def _unexpected_error_exit(args: object, exc: BaseException) -> int:
+@@ -399,7 +472,9 @@ def _unexpected_error_exit(args: object, exc: BaseException) -> int:
      detail = str(exc).strip()
      message = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
      one_line = " ".join(message.splitlines())
@@ -224,7 +224,7 @@ index 9bb3d8a..cd170b4 100644
          print_json_payload(
              {
                  "ok": False,
-@@ -408,7 +484,8 @@ def _unexpected_error_exit(args: object, exc: BaseException) -> int:
+@@ -408,7 +483,8 @@ def _unexpected_error_exit(args: object, exc: BaseException) -> int:
                      "message": message,
                      "hint": "rerun with --verbosity verbose for a traceback",
                  },
@@ -235,36 +235,32 @@ index 9bb3d8a..cd170b4 100644
      else:
          # The plain renderer is one physical line; JSON keeps the message verbatim.
 diff --git a/src/openminion/cli/presentation/json_output.py b/src/openminion/cli/presentation/json_output.py
-index 4cfc24b..c85d364 100644
+index 4cfc24b..a8cc520 100644
 --- a/src/openminion/cli/presentation/json_output.py
 +++ b/src/openminion/cli/presentation/json_output.py
-@@ -13,13 +13,43 @@ def print_json_payload(
+@@ -13,7 +13,7 @@ def print_json_payload(
      stream: TextIO | None = None,
  ) -> None:
      target = sys.stdout if stream is None else stream
 -    target.write(
--        json.dumps(
--            payload,
--            indent=indent,
--            sort_keys=sort_keys,
--            default=default,
--            ensure_ascii=ensure_ascii,
--        )
-+    rendered = json.dumps(
-+        payload,
-+        indent=indent,
-+        sort_keys=sort_keys,
-+        default=default,
-+        ensure_ascii=ensure_ascii,
++    line = (
+         json.dumps(
+             payload,
+             indent=indent,
+@@ -21,5 +21,24 @@ def print_json_payload(
+             default=default,
+             ensure_ascii=ensure_ascii,
+         )
++        + "\n"
      )
 -    target.write("\n")
-+    line = rendered + "\n"
 +    if not ensure_ascii:
++        # Check representability strictly before the single write so lossy stream
++        # policies (replace/ignore) cannot corrupt JSON and no partial write is retried.
 +        target_encoding = str(getattr(target, "encoding", "") or "").strip()
-+        target_errors = str(getattr(target, "errors", "") or "strict").strip()
 +        if target_encoding:
 +            try:
-+                line.encode(target_encoding, errors=target_errors)
++                line.encode(target_encoding, errors="strict")
 +            except (UnicodeEncodeError, LookupError):
 +                line = (
 +                    json.dumps(
@@ -276,28 +272,14 @@ index 4cfc24b..c85d364 100644
 +                    )
 +                    + "\n"
 +                )
-+    try:
-+        target.write(line)
-+    except UnicodeEncodeError:
-+        if ensure_ascii:
-+            raise
-+        target.write(
-+            json.dumps(
-+                payload,
-+                indent=indent,
-+                sort_keys=sort_keys,
-+                default=default,
-+                ensure_ascii=True,
-+            )
-+            + "\n"
-+        )
++    target.write(line)
 diff --git a/tests/cli/test_terminal_output_encoding.py b/tests/cli/test_terminal_output_encoding.py
 new file mode 100644
-index 0000000..c3baa05
+index 0000000..9686b0f
 --- /dev/null
 +++ b/tests/cli/test_terminal_output_encoding.py
-@@ -0,0 +1,299 @@
-+"""Tests for the process-owned CLI terminal encoding boundary (#940)."""
+@@ -0,0 +1,345 @@
++"""Tests for the process-owned CLI terminal encoding boundary."""
 +
 +from __future__ import annotations
 +
@@ -307,6 +289,7 @@ index 0000000..c3baa05
 +import subprocess
 +import sys
 +from types import SimpleNamespace
++from typing import TextIO, cast
 +
 +import pytest
 +
@@ -315,8 +298,6 @@ index 0000000..c3baa05
 +
 +
 +class _ControlledTextStream(io.TextIOWrapper):
-+    """In-memory text stream with configurable codec and TTY state."""
-+
 +    def __init__(self, *, encoding: str, is_tty: bool, errors: str = "strict") -> None:
 +        self._raw_buffer = io.BytesIO()
 +        super().__init__(
@@ -337,11 +318,8 @@ index 0000000..c3baa05
 +
 +
 +class _NoReconfigureStream:
-+    """Minimal stream without reconfigure() to ensure graceful boundary fallback."""
-+
-+    def __init__(self, *, is_tty: bool = True, raise_on_reconfigure: bool = False) -> None:
++    def __init__(self, *, is_tty: bool = True) -> None:
 +        self._is_tty = is_tty
-+        self._raise_on_reconfigure = raise_on_reconfigure
 +        self.encoding = "cp936"
 +        self.errors = "strict"
 +        self.chunks: list[str] = []
@@ -360,7 +338,22 @@ index 0000000..c3baa05
 +class _RaisingReconfigureStream(_NoReconfigureStream):
 +    def reconfigure(self, **kwargs: object) -> None:
 +        del kwargs
-+        raise AttributeError("reconfigure unsupported on custom host stream")
++        raise AttributeError("reconfigure unsupported")
++
++
++class _PartialPrefixFailStream:
++    """Controlled stream that records a partial prefix before raising UnicodeEncodeError."""
++
++    encoding = ""
++
++    def __init__(self) -> None:
++        self.chunks: list[str] = []
++        self.write_calls = 0
++
++    def write(self, data: str) -> int:
++        self.write_calls += 1
++        self.chunks.append(data[:8])
++        raise UnicodeEncodeError("cp936", data, 8, 9, "illegal multibyte sequence")
 +
 +
 +def _mock_parser(
@@ -400,7 +393,9 @@ index 0000000..c3baa05
 +            print("Stderr: 🚀", file=sys.stderr)
 +            return 0
 +
-+        monkeypatch.setattr(cli_main, "build_parser", lambda: _mock_parser(handler=_fake_handler))
++        monkeypatch.setattr(
++            cli_main, "build_parser", lambda: _mock_parser(handler=_fake_handler)
++        )
 +        assert cli_main.main(["version"], owns_process=True) == 0
 +        assert out.errors == "strict"
 +        assert err.errors == "strict"
@@ -425,7 +420,9 @@ index 0000000..c3baa05
 +        print("echo test 🚀")
 +        return 0
 +
-+    monkeypatch.setattr(cli_main, "build_parser", lambda: _mock_parser(handler=_pipe_handler))
++    monkeypatch.setattr(
++        cli_main, "build_parser", lambda: _mock_parser(handler=_pipe_handler)
++    )
 +    assert cli_main.main(["version"], owns_process=True) == 1
 +    assert piped.errors == "strict"
 +    assert "UnicodeEncodeError" in capsys.readouterr().err
@@ -456,7 +453,9 @@ index 0000000..c3baa05
 +        print("Mixed TTY stdout 🚀")
 +        return 0
 +
-+    monkeypatch.setattr(cli_main, "build_parser", lambda: _mock_parser(handler=_mixed_handler))
++    monkeypatch.setattr(
++        cli_main, "build_parser", lambda: _mock_parser(handler=_mixed_handler)
++    )
 +    assert cli_main.main(["version"], owns_process=True) == 0
 +    assert observed_errors == [("replace", "strict")]
 +    assert tty_out.errors == "strict"
@@ -477,7 +476,9 @@ index 0000000..c3baa05
 +        seen.append((sys.stdout.encoding, sys.stdout.errors))
 +        return 0
 +
-+    monkeypatch.setattr(cli_main, "build_parser", lambda: _mock_parser(handler=_handler))
++    monkeypatch.setattr(
++        cli_main, "build_parser", lambda: _mock_parser(handler=_handler)
++    )
 +    assert cli_main.main(["version"], owns_process=True) == 0
 +    assert seen[-1][1] == "strict"
 +
@@ -486,7 +487,6 @@ index 0000000..c3baa05
 +    assert cli_main.main(["version"], owns_process=True) == 0
 +    assert seen[-1][1] == "strict"
 +
-+    # PYTHONUTF8=0 explicitly disables UTF-8, so TTY boundary MUST activate and write replacement '?'
 +    monkeypatch.setenv("PYTHONUTF8", "0")
 +
 +    def _emoji_handler(args: object) -> int:
@@ -495,7 +495,9 @@ index 0000000..c3baa05
 +        print("PYUTF8=0 🚀")
 +        return 0
 +
-+    monkeypatch.setattr(cli_main, "build_parser", lambda: _mock_parser(handler=_emoji_handler))
++    monkeypatch.setattr(
++        cli_main, "build_parser", lambda: _mock_parser(handler=_emoji_handler)
++    )
 +    assert cli_main.main(["version"], owns_process=True) == 0
 +    assert seen[-1][1] == "replace"
 +    assert tty_cp936.errors == "strict"
@@ -520,14 +522,14 @@ index 0000000..c3baa05
 +    monkeypatch.setattr(sys, "stdout", out)
 +    monkeypatch.setattr(sys, "stderr", err)
 +
-+    # Real parse_args error on cp936 strict TTY (invalid choice emoji) must NOT crash with UnicodeEncodeError
 +    with pytest.raises(SystemExit) as parse_exc:
 +        cli_main.main(["🚀"], owns_process=True)
 +    assert parse_exc.value.code == 2
 +    assert err.errors == "strict"
-+    assert "invalid choice: '?'" in err.captured_bytes().decode("cp936", errors="replace")
++    assert "invalid choice: '?'" in err.captured_bytes().decode(
++        "cp936", errors="replace"
++    )
 +
-+    # Bare interactive (handler=None) runs inside boundary
 +    observed_no_handler: list[str | None] = []
 +
 +    def _fake_no_handler(*args: object) -> int:
@@ -542,7 +544,6 @@ index 0000000..c3baa05
 +    assert observed_no_handler == ["replace"]
 +    assert out.errors == "strict"
 +
-+    # Error exit with emoji in stderr on plain TTY (_unexpected_error_exit)
 +    def _boom(args: object) -> int:
 +        del args
 +        raise ValueError("boom 🚀")
@@ -552,10 +553,11 @@ index 0000000..c3baa05
 +    assert "boom ?" in err.captured_bytes().decode("cp936", errors="replace")
 +    assert err.errors == "strict"
 +
-+    # --jsonl error path emits single-line valid JSON without breaking stream
 +    jsonl_out = _ControlledTextStream(encoding="cp936", is_tty=False)
 +    monkeypatch.setattr(sys, "stdout", jsonl_out)
-+    monkeypatch.setattr(cli_main, "build_parser", lambda: _mock_parser(handler=_boom, jsonl_flag=True))
++    monkeypatch.setattr(
++        cli_main, "build_parser", lambda: _mock_parser(handler=_boom, jsonl_flag=True)
++    )
 +    assert cli_main.main(["version", "--jsonl"], owns_process=True) == 1
 +    raw_lines = jsonl_out.captured_bytes().decode("cp936").splitlines()
 +    assert len(raw_lines) == 1
@@ -568,19 +570,45 @@ index 0000000..c3baa05
 +    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
 +    monkeypatch.delenv("PYTHONUTF8", raising=False)
 +
-+    for fake_stream in (_NoReconfigureStream(is_tty=True), _RaisingReconfigureStream(is_tty=True)):
++    for fake_stream in (
++        _NoReconfigureStream(is_tty=True),
++        _RaisingReconfigureStream(is_tty=True),
++    ):
 +        monkeypatch.setattr(sys, "stdout", fake_stream)
 +        monkeypatch.setattr(sys, "stderr", _NoReconfigureStream(is_tty=True))
-+        monkeypatch.setattr(cli_main, "build_parser", lambda: _mock_parser(handler=lambda _args: 0))
++        monkeypatch.setattr(
++            cli_main, "build_parser", lambda: _mock_parser(handler=lambda _args: 0)
++        )
 +        assert cli_main.main(["version"], owns_process=True) == 0
 +
 +
-+def test_json_output_and_real_subprocess_json_invocation() -> None:
-+    stream = _ControlledTextStream(encoding="cp936", is_tty=False)
++def test_json_output_lossless_across_error_policies_and_no_second_write() -> None:
 +    payload = {"ok": True, "reply": "Variação mensal 🚀"}
-+    print_json_payload(payload, stream=stream)
-+    raw = stream.captured_bytes().decode("cp936")
-+    assert json.loads(raw) == payload
++
++    for err_policy in ("strict", "replace", "ignore"):
++        stream = _ControlledTextStream(
++            encoding="cp936", is_tty=False, errors=err_policy
++        )
++        print_json_payload(payload, stream=stream)
++        raw = stream.captured_bytes().decode("cp936")
++        assert json.loads(raw) == payload
++        assert "\\ud83d\\ude80" in raw.lower()
++
++    for utf8_name in ("utf-8", "utf8"):
++        for err_policy in ("strict", "replace"):
++            utf_stream = _ControlledTextStream(
++                encoding=utf8_name, is_tty=False, errors=err_policy
++            )
++            print_json_payload(payload, stream=utf_stream)
++            raw_utf = utf_stream.captured_bytes().decode("utf-8")
++            assert json.loads(raw_utf) == payload
++            assert "🚀" in raw_utf
++
++    partial = _PartialPrefixFailStream()
++    with pytest.raises(UnicodeEncodeError):
++        print_json_payload(payload, stream=cast(TextIO, partial))
++    assert partial.write_calls == 1
++    assert len(partial.chunks) == 1
 +
 +    env = dict(os.environ)
 +    env.pop("PYTHONIOENCODING", None)
