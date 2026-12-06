@@ -257,8 +257,9 @@ def prepare_plugin_export(*, runs_dir: Path, run_id: str) -> PreparedBundleExpor
             )
     else:
         lf_text = raw_texts[py_filename].replace("\r\n", "\n").replace("\r", "\n")
+        crlf_text = lf_text.replace("\n", "\r\n")
         lf_sha = f"sha256:{hashlib.sha256(lf_text.encode('utf-8')).hexdigest()}"
-        crlf_sha = f"sha256:{hashlib.sha256(lf_text.replace('\n', '\r\n').encode('utf-8')).hexdigest()}"
+        crlf_sha = f"sha256:{hashlib.sha256(crlf_text.encode('utf-8')).hexdigest()}"
         if recorded_checksum not in {lf_sha, crlf_sha}:
             raise ExportSecurityError(
                 f"Trace snapshot checksum mismatch for {py_filename}: manifest={recorded_checksum}"
