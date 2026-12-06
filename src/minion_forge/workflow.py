@@ -63,12 +63,12 @@ PRESET_GOALS: list[dict[str, str]] = [
     {
         "id": "cortensor-poi-check",
         "title": "Proof-of-Inference Consensus Checker",
-        "goal": "Build an OpenMinion plugin for Proof-of-Inference consensus scoring",
+        "goal": "Build a Cortensor Proof-of-Inference consensus scoring plugin with score_poi_consensus(node_outputs: list[str], quorum_ratio: float = 0.67) that handles empty or blank outputs by returning consensus_reached=False, majority_answer='', agreement_ratio=0.0, node_count=0, dissent_count=0, and otherwise strips whitespace, counts votes, and returns consensus_reached, majority_answer, agreement_ratio, node_count, and dissent_count",
     },
     {
         "id": "cortensor-router-budget",
         "title": "Router SLA & Timeout Budget Guard",
-        "goal": "Build a Cortensor router SLA and timeout budget planner plugin",
+        "goal": "Build a Cortensor router SLA and timeout budget planner plugin with plan_router_budget(per_hop_latency_ms: float, llm_calls_per_turn: int = 8, max_turn_budget_ms: float = 120000.0) that clamps negative or zero latency/calls safely and returns within_budget, projected_turn_ms, recommended_timeout_seconds, and llm_calls_per_turn",
     },
 ]
 
@@ -154,8 +154,82 @@ def _sanitize_preview_text(
     return head.rstrip() + "..."
 
 
+def _detect_goal_domain(*, slug: str, goal: str) -> str:
+    lowered = f"{slug} {goal}".lower()
+    if any(k in lowered for k in ("p95", "latency")):
+        return "latency"
+    if any(k in lowered for k in ("poi", "consensus", "quorum")):
+        return "poi"
+    if any(k in lowered for k in ("budget", "sla", "timeout", "router")):
+        return "budget"
+    return "generic"
+
+
+def _build_domain_repair_hint(*, slug: str, goal: str) -> str:
+    domain = _detect_goal_domain(slug=slug, goal=goal)
+    if domain == "latency":
+        return (
+            "if empty-list or single-element boundary tests failed, guard "
+            "`if not latencies: return {\"status\": \"no_data\", \"p95_ms\": None, \"sample_count\": 0}` "
+            "and compute `p95` directly from the input list (so `[120.0]` returns `p95_ms == 120.0`, never hardcoded constants), "
+            "returning `'p95_ms': round(p95, 2)` alongside `'status'` in the returned dict"
+        )
+    if domain == "poi":
+        return (
+            "if empty/blank or single/split boundary tests failed, strip and filter out empty/whitespace items "
+            "`cleaned = [str(item).strip() for item in node_outputs if str(item).strip()]`; "
+            "if `not cleaned`, return `{'consensus_reached': False, 'majority_answer': '', 'agreement_ratio': 0.0, 'node_count': 0, 'dissent_count': 0}`; "
+            "otherwise count votes via `collections.Counter` so a single item `['42']` returns `consensus_reached=True` and a 3-way split returns `consensus_reached=False`"
+        )
+    if domain == "budget":
+        return (
+            "if zero/negative or extreme budget boundary tests failed, clamp `per_hop = max(0.0, float(per_hop_latency_ms))` and "
+            "`calls = max(1, int(llm_calls_per_turn))`, compute `projected_ms = round(per_hop * calls, 2)`, "
+            "set `within_budget = projected_ms <= float(max_turn_budget_ms)`, and keep `recommended_timeout_seconds >= 30`"
+        )
+    return (
+        "handle empty or boundary inputs safely without raising exceptions, and return a non-empty dict containing explicit status and numeric fields"
+    )
+
+
 def _build_dynamic_author_prompt(*, slug: str, goal: str) -> str:
     class_name = "".join(part.capitalize() for part in slug.split("_") if part) + "Plugin"
+    domain = _detect_goal_domain(slug=slug, goal=goal)
+    if domain == "latency":
+        domain_rules = (
+            f"   - Take 1-2 simple typed parameters matching the goal (e.g. `latencies: list[float], threshold_ms: float = 1000.0`), "
+            f"implement real computation (NO placeholder constants, NO TODOs), return a `dict[str, Any]` containing `'status'` and `'p95_ms'` "
+            f"(`'healthy'` when `p95 < threshold_ms` else `'degraded'`, `'p95_ms': round(p95, 2)`).\n"
+            f"   - Handle empty list inputs safely without IndexError: if latencies is empty, return `{{'status': 'no_data', 'p95_ms': None, 'sample_count': 0}}`.\n"
+            f"   - For percentiles on short lists, index the sorted list directly (e.g. `ordered = sorted(vals); p95 = ordered[min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)]` — include `import math` if using `math.ceil`) — do NOT use `statistics.quantiles`."
+        )
+        test_case_hint = "e.g. `[50.0, 50.0, 50.0]` vs `[5000.0, 5000.0, 5000.0]`"
+    elif domain == "poi":
+        domain_rules = (
+            f"   - Define signature `score_poi_consensus(node_outputs: list[str], quorum_ratio: float = 0.67) -> dict[str, Any]`.\n"
+            f"   - Strip whitespace and drop blank strings: `cleaned = [str(item).strip() for item in node_outputs if str(item).strip()]`.\n"
+            f"   - If `not cleaned`, return `{{'consensus_reached': False, 'majority_answer': '', 'agreement_ratio': 0.0, 'node_count': 0, 'dissent_count': 0}}`.\n"
+            f"   - Otherwise count votes with `from collections import Counter` (`majority_answer, majority_votes = Counter(cleaned).most_common(1)[0]`), "
+            f"compute `agreement_ratio = round(majority_votes / len(cleaned), 4)`, `consensus_reached = agreement_ratio >= quorum_ratio`, and `dissent_count = len(cleaned) - majority_votes` "
+            f"(so a single entry `['42']` yields `consensus_reached=True` and a 3-way split yields `consensus_reached=False`)."
+        )
+        test_case_hint = "e.g. `['42', '42', '42', '41']` vs `['A', 'B', 'C']` and `[]`"
+    elif domain == "budget":
+        domain_rules = (
+            f"   - Define signature `plan_router_budget(per_hop_latency_ms: float, llm_calls_per_turn: int = 8, max_turn_budget_ms: float = 120000.0) -> dict[str, Any]`.\n"
+            f"   - Clamp negative/zero values safely: `calls = max(1, int(llm_calls_per_turn))`, `per_hop = max(0.0, float(per_hop_latency_ms))`, `projected_turn_ms = round(per_hop * calls, 2)`, "
+            f"`within_budget = projected_turn_ms <= float(max_turn_budget_ms)`, and `recommended_timeout_seconds = max(30, int((projected_turn_ms * 1.5) / 1000.0) + 1)`.\n"
+            f"   - Return `{{'within_budget': within_budget, 'projected_turn_ms': projected_turn_ms, 'recommended_timeout_seconds': recommended_timeout_seconds, 'llm_calls_per_turn': calls}}`."
+        )
+        test_case_hint = "e.g. `3000.0` (within budget) vs `100000.0` (exceeded) and `-50.0` (clamped >= 0)"
+    else:
+        domain_rules = (
+            f"   - Take 1-2 simple typed parameters matching the goal (using standard types like `list[float]`, `list[str]`, `int`, `float`, `str`), "
+            f"implement real computation (NO placeholder constants, NO TODOs), guard empty/edge inputs safely without IndexError/ZeroDivisionError, "
+            f"and return a non-empty `dict[str, Any]` containing `'status'` and explicit computed fields."
+        )
+        test_case_hint = "2 short, unambiguous cases covering normal and boundary inputs"
+
     return (
         f"Write a complete, runnable OpenMinion 0.1 local manifest plugin for plugin_slug='{slug}' "
         f"and goal='{goal}'.\n"
@@ -165,12 +239,7 @@ def _build_dynamic_author_prompt(*, slug: str, goal: str) -> str:
         f"and `from openminion.tools import Plugin, build_registrar, tool` (NO os, sys, pathlib, builtins, urllib, subprocess, eval, exec, getattr, or open()).\n"
         f"2. TOP-LEVEL function (NOT inside {class_name}, NO `self` parameter!) decorated with "
         f"`@tool(name='plugin.{slug}.<fn_name>', min_scope='READ_ONLY', idempotent=True)`:\n"
-        f"   - Take 1–2 simple typed parameters matching the goal (using standard types like `list[float]`, `list[str]`, `int`, `float`, `str`), "
-        f"implement real computation (NO placeholder constants, NO TODOs), use a clear explicit threshold for any status classification "
-        f"(e.g. for latency health: `'healthy'` when `p95 < 1000.0` and `'degraded'` when `p95 >= 1000.0`), and return a `dict[str, Any]` "
-        f"containing BOTH `'status'` AND the computed numeric metric (e.g. `return {{'status': 'healthy', 'p95_ms': round(p95, 2)}}`). "
-        f"Handle empty list inputs safely without IndexError: if a latency list is empty, return {{'status': 'no_data', 'p95_ms': None, 'sample_count': 0}}. "
-        f"For percentiles on short lists, index the sorted list directly (e.g. `ordered = sorted(vals); p95 = ordered[min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)]` — if you use `math.ceil(...)`, include `import math` at the top of Block 1!) — do NOT use `statistics.quantiles`.\n"
+        f"{domain_rules}\n"
         f"3. Minimal `Plugin` subclass containing ONLY `name = '{slug}'` and ZERO methods "
         f"(e.g. `class {class_name}(Plugin):` with body `name = '{slug}'`).\n"
         f"4. Module-level `REGISTRAR = build_registrar(<fn_name>.tool_family_spec(module_id='{slug}', min_scope_default='READ_ONLY'))` "
@@ -184,9 +253,8 @@ def _build_dynamic_author_prompt(*, slug: str, goal: str) -> str:
         f"2. `test_manifest_discovery()` calls `discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)` "
         f"(pass `[PLUGIN_ROOT]` as a list!), asserts `len(discovered) == 1` and `load_plugin_instance(discovered[0]).name == '{slug}'`.\n"
         f"3. A second `test_*` function calls `module = load_plugin_module(discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)[0])` "
-        f"and asserts 2 short, unambiguous test cases on `module.<fn_name>(...)` using uniform/unambiguous inputs "
-        f"(e.g. `[50.0, 50.0, 50.0]` vs `[5000.0, 5000.0, 5000.0]`, or `['ok', 'ok', 'ok']` vs `['a', 'b', 'c']`). "
-        f"Assert individual keys/statuses matching Block 1's thresholds rather than whole-dict `== {{...}}`."
+        f"and asserts 2 short, unambiguous test cases on `module.<fn_name>(...)` ({test_case_hint}). "
+        f"Assert individual keys/booleans rather than whole-dict `== {{...}}`."
     )
 
 
@@ -697,14 +765,13 @@ def run_forge_workflow(
 
                         shutil.rmtree(bundle_dir, ignore_errors=True)
                         staged_bundle["ast_safe"] = ""
+                        repair_hint = _build_domain_repair_hint(slug=resolved_slug, goal=goal)
                         prompt = (
                             f"Verification failed on attempt {attempt_idx} for plugin '{resolved_slug}':\n"
                             f"{verification_state['error_summary']}\n\n"
                             f"Fix the exact error shown above in Block 1 ({resolved_slug}.py) — for example, if NameError/ImportError occurred "
-                            f"(such as missing 'import math'), ADD that missing import at the top of Block 1; if empty-list or single-element "
-                            f"boundary tests failed, guard `if not latencies: return {{\"status\": \"no_data\", \"p95_ms\": None, \"sample_count\": 0}}` "
-                            f"and compute `p95` directly from the input list (so `[120.0]` returns `p95_ms == 120.0`, never hardcoded constants); "
-                            f"and return `'p95_ms': round(p95, 2)` alongside `'status'` in the returned dict! Do NOT return identical broken code.\n\n"
+                            f"(such as missing 'import math' or 'from collections import Counter'), ADD that missing import at the top of Block 1; "
+                            f"{repair_hint}. Do NOT return identical broken code.\n\n"
                             f"--- CURRENT {resolved_slug}.py ---\n{plugin_code}\n\n"
                             f"--- CURRENT test_{resolved_slug}.py ---\n{test_code}\n\n"
                             f"Reply with ONLY two fenced ```python blocks: Block 1 ({resolved_slug}.py) and Block 2 (test_{resolved_slug}.py). "
@@ -1187,8 +1254,7 @@ def list_saved_traces(runs_dir: Path) -> list[dict[str, Any]]:
         return []
     items: list[dict[str, Any]] = []
     candidates = sorted(
-        list(runs_dir.glob("*_trace.json"))
-        + ([runs_dir / "sample_trace.json"] if (runs_dir / "sample_trace.json").exists() else []),
+        list(runs_dir.glob("*_trace.json")) + list(runs_dir.glob("sample_trace*.json")),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )

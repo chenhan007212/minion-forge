@@ -38,6 +38,7 @@ from minion_forge.workflow import (
     _preserve_code_indentation_workaround,
     _sanitize_preview_text,
     _verify_bundle_on_disk,
+    list_saved_traces,
     run_forge_workflow,
 )
 
@@ -383,7 +384,11 @@ def test_studio_http_server_endpoints_and_csrf_guards(tmp_path: Path) -> None:
         base = f"http://127.0.0.1:{port}"
         with urllib.request.urlopen(f"{base}/") as resp:
             assert resp.status == 200
-            assert "MinionForge v0.3.1" in resp.read().decode("utf-8")
+            html = resp.read().decode("utf-8")
+            assert "MinionForge v0.3.1" in html
+            assert "svg-stage-0" in html
+            assert "svg-meta-0" in html
+            assert "Upstream Contributions (#984 &amp; #1006)" in html or "Upstream Contributions (#984 & #1006)" in html
 
         with urllib.request.urlopen(f"{base}/api/health") as resp:
             assert resp.status == 200
@@ -470,6 +475,12 @@ def test_studio_http_server_endpoints_and_csrf_guards(tmp_path: Path) -> None:
             up = json.loads(resp.read().decode("utf-8"))
             assert up["issue"] == 940
             assert up["patch_available"] is True
+            contribs = {c["number"]: c for c in up.get("contributions", [])}
+            assert 984 in contribs and 1006 in contribs
+            assert contribs[984]["url"] == "https://github.com/OpenMinion/openminion/pull/984"
+            assert contribs[1006]["url"] == "https://github.com/OpenMinion/openminion/issues/1006"
+            assert "Open" in contribs[984]["status"]
+            assert "Open" in contribs[1006]["status"]
 
         # Corrupt audit_report.json returns structured 500 JSON rather than dropping connection
         audit_path.write_text("{corrupt-json", encoding="utf-8")
@@ -1010,3 +1021,209 @@ def test_frame_introspection_and_stdlib_module_leaks_are_blocked(tmp_path: Path)
         sample_files["test_cortensor_node_health.py"],
         plugin_slug="cortensor_node_health",
     )["safe"] is True
+
+
+def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None:
+    placeholder_test = "def test_placeholder() -> None:\n    assert True\n"
+
+    # 1. PoI positive (dynamic LLM style -> 4 passed deterministic tests + runtime smoke)
+    poi_ok_py = (
+        "from __future__ import annotations\n"
+        "from collections import Counter\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.poi_probe.score', min_scope='READ_ONLY', idempotent=True)\n"
+        "def score_poi_consensus(node_outputs: list[str], quorum_ratio: float = 0.67) -> dict[str, Any]:\n"
+        "    cleaned = [str(item).strip() for item in node_outputs if str(item).strip()]\n"
+        "    if not cleaned:\n"
+        "        return {'consensus_reached': False, 'majority_answer': '', 'agreement_ratio': 0.0, 'node_count': 0, 'dissent_count': 0}\n"
+        "    majority_answer, votes = Counter(cleaned).most_common(1)[0]\n"
+        "    ratio = round(votes / len(cleaned), 4)\n"
+        "    return {\n"
+        "        'consensus_reached': ratio >= quorum_ratio,\n"
+        "        'majority_answer': majority_answer,\n"
+        "        'agreement_ratio': ratio,\n"
+        "        'node_count': len(cleaned),\n"
+        "        'dissent_count': len(cleaned) - votes,\n"
+        "    }\n\n"
+        "class PoiProbePlugin(Plugin):\n"
+        "    name = 'poi_probe'\n\n"
+        "REGISTRAR = build_registrar(score_poi_consensus.tool_family_spec(module_id='poi_probe'))\n"
+    )
+    poi_root = tmp_path / "poi_ok"
+    poi_res = write_plugin_bundle_impl(
+        plugin_slug="poi_probe",
+        goal="Build a Cortensor Proof-of-Inference consensus scoring plugin",
+        output_dir=str(poi_root),
+        plugin_code=poi_ok_py,
+        test_code=placeholder_test,
+        trusted_blueprint_tests=False,
+    )
+    assert poi_res["ok"] is True
+    assert poi_res["deterministic_test_safety"]["safe"] is True
+    poi_test = run_plugin_tests_impl(bundle_dir=poi_res["bundle_dir"])
+    assert poi_test["ok"] is True, poi_test
+    assert "4 passed" in poi_test["stdout"]
+    poi_act = activate_plugin_in_runtime_impl(plugin_root=str(poi_root), plugin_slug="poi_probe")
+    assert poi_act["ok"] is True
+
+    # 2. PoI negative (a): unguarded empty list fails test_empty_poi_outputs_boundary
+    poi_empty_crash_py = (
+        "from __future__ import annotations\n"
+        "from collections import Counter\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.poi_crash.score', min_scope='READ_ONLY', idempotent=True)\n"
+        "def score_poi(node_outputs: list[str]) -> dict[str, Any]:\n"
+        "    majority, votes = Counter(node_outputs).most_common(1)[0]\n"
+        "    return {'consensus_reached': True, 'majority_answer': majority, 'agreement_ratio': votes / len(node_outputs)}\n\n"
+        "class PoiCrashPlugin(Plugin):\n"
+        "    name = 'poi_crash'\n\n"
+        "REGISTRAR = build_registrar(score_poi.tool_family_spec(module_id='poi_crash'))\n"
+    )
+    pc_res = write_plugin_bundle_impl(
+        plugin_slug="poi_crash",
+        goal="Build a Cortensor PoI consensus scoring plugin",
+        output_dir=str(tmp_path / "poi_crash"),
+        plugin_code=poi_empty_crash_py,
+        test_code=placeholder_test,
+        trusted_blueprint_tests=False,
+    )
+    pc_fail = run_plugin_tests_impl(bundle_dir=pc_res["bundle_dir"])
+    assert pc_fail["ok"] is False
+    assert "test_empty_poi_outputs_boundary" in pc_fail["stdout"]
+
+    # 3. PoI negative (b): hardcoded consensus_reached=True fails test_single_and_split_poi_boundary
+    poi_hardcoded_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.poi_hc.score', min_scope='READ_ONLY', idempotent=True)\n"
+        "def score_poi(node_outputs: list[str]) -> dict[str, Any]:\n"
+        "    cleaned = [s.strip() for s in node_outputs if s.strip()]\n"
+        "    if not cleaned:\n"
+        "        return {'consensus_reached': False, 'agreement_ratio': 0.0}\n"
+        "    return {'consensus_reached': True, 'agreement_ratio': 1.0}\n\n"
+        "class PoiHcPlugin(Plugin):\n"
+        "    name = 'poi_hc'\n\n"
+        "REGISTRAR = build_registrar(score_poi.tool_family_spec(module_id='poi_hc'))\n"
+    )
+    ph_res = write_plugin_bundle_impl(
+        plugin_slug="poi_hc",
+        goal="Build a Cortensor PoI consensus scoring plugin",
+        output_dir=str(tmp_path / "poi_hc"),
+        plugin_code=poi_hardcoded_py,
+        test_code=placeholder_test,
+        trusted_blueprint_tests=False,
+    )
+    ph_fail = run_plugin_tests_impl(bundle_dir=ph_res["bundle_dir"])
+    assert ph_fail["ok"] is False
+    assert "Expected consensus=False on 3-way split PoI outputs" in ph_fail["stdout"]
+
+    # 4. Router budget positive (dynamic LLM style -> 4 passed deterministic tests + runtime smoke)
+    router_ok_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.router_probe.plan', min_scope='READ_ONLY', idempotent=True)\n"
+        "def plan_router_budget(per_hop_latency_ms: float, llm_calls_per_turn: int = 8, max_turn_budget_ms: float = 120000.0) -> dict[str, Any]:\n"
+        "    calls = max(1, int(llm_calls_per_turn))\n"
+        "    projected = round(max(0.0, float(per_hop_latency_ms)) * calls, 2)\n"
+        "    return {\n"
+        "        'within_budget': projected <= float(max_turn_budget_ms),\n"
+        "        'projected_turn_ms': projected,\n"
+        "        'recommended_timeout_seconds': max(30, int((projected * 1.5) / 1000.0) + 1),\n"
+        "    }\n\n"
+        "class RouterProbePlugin(Plugin):\n"
+        "    name = 'router_probe'\n\n"
+        "REGISTRAR = build_registrar(plan_router_budget.tool_family_spec(module_id='router_probe'))\n"
+    )
+    router_root = tmp_path / "router_ok"
+    router_res = write_plugin_bundle_impl(
+        plugin_slug="router_probe",
+        goal="Build a Cortensor router SLA and timeout budget planner plugin",
+        output_dir=str(router_root),
+        plugin_code=router_ok_py,
+        test_code=placeholder_test,
+        trusted_blueprint_tests=False,
+    )
+    assert router_res["ok"] is True
+    assert router_res["deterministic_test_safety"]["safe"] is True
+    router_test = run_plugin_tests_impl(bundle_dir=router_res["bundle_dir"])
+    assert router_test["ok"] is True, router_test
+    assert "4 passed" in router_test["stdout"]
+    router_act = activate_plugin_in_runtime_impl(plugin_root=str(router_root), plugin_slug="router_probe")
+    assert router_act["ok"] is True
+
+    # 5. Router budget negative (a): unclamped negative latency fails test_zero_and_negative_budget_boundary
+    router_neg_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.router_neg.plan', min_scope='READ_ONLY', idempotent=True)\n"
+        "def plan_budget(per_hop_latency_ms: float, llm_calls_per_turn: int = 8) -> dict[str, Any]:\n"
+        "    return {'within_budget': True, 'projected_turn_ms': per_hop_latency_ms * llm_calls_per_turn}\n\n"
+        "class RouterNegPlugin(Plugin):\n"
+        "    name = 'router_neg'\n\n"
+        "REGISTRAR = build_registrar(plan_budget.tool_family_spec(module_id='router_neg'))\n"
+    )
+    rn_res = write_plugin_bundle_impl(
+        plugin_slug="router_neg",
+        goal="Build a Cortensor router SLA budget plugin",
+        output_dir=str(tmp_path / "router_neg"),
+        plugin_code=router_neg_py,
+        test_code=placeholder_test,
+        trusted_blueprint_tests=False,
+    )
+    rn_fail = run_plugin_tests_impl(bundle_dir=rn_res["bundle_dir"])
+    assert rn_fail["ok"] is False
+    assert "Expected non-negative budget/timeout metrics" in rn_fail["stdout"]
+
+    # 6. Router budget negative (b): hardcoded within_budget=True fails test_extreme_budget_boundary
+    router_hc_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.router_hc.plan', min_scope='READ_ONLY', idempotent=True)\n"
+        "def plan_budget(per_hop_latency_ms: float, llm_calls_per_turn: int = 8) -> dict[str, Any]:\n"
+        "    return {'within_budget': True, 'projected_turn_ms': max(0.0, per_hop_latency_ms) * llm_calls_per_turn}\n\n"
+        "class RouterHcPlugin(Plugin):\n"
+        "    name = 'router_hc'\n\n"
+        "REGISTRAR = build_registrar(plan_budget.tool_family_spec(module_id='router_hc'))\n"
+    )
+    rh_res = write_plugin_bundle_impl(
+        plugin_slug="router_hc",
+        goal="Build a Cortensor router SLA budget plugin",
+        output_dir=str(tmp_path / "router_hc"),
+        plugin_code=router_hc_py,
+        test_code=placeholder_test,
+        trusted_blueprint_tests=False,
+    )
+    rh_fail = run_plugin_tests_impl(bundle_dir=rh_res["bundle_dir"])
+    assert rh_fail["ok"] is False
+    assert "Expected within_budget=False for extreme latency input" in rh_fail["stdout"]
+
+
+def test_list_saved_traces_discovers_multi_sample_traces_and_sample_integrity(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    (runs_dir / "sample_trace.json").write_text(json.dumps({"run_id": "sample-1", "plugin_slug": "a"}), encoding="utf-8")
+    (runs_dir / "sample_trace_poi.json").write_text(json.dumps({"run_id": "sample-2", "plugin_slug": "b"}), encoding="utf-8")
+    (runs_dir / "dup_trace.json").write_text(json.dumps({"run_id": "sample-1", "plugin_slug": "a"}), encoding="utf-8")
+    found = list_saved_traces(runs_dir)
+    assert {item["run_id"] for item in found} == {"sample-1", "sample-2"}
+    assert len(found) == 2
+
+    home_user = Path.home().name
+    sample_paths = sorted((PROJECT_ROOT / "runs").glob("sample_trace*.json"))
+    assert len(sample_paths) >= 1
+    for sample_path in sample_paths:
+        raw_text = sample_path.read_text(encoding="utf-8")
+        if len(home_user) >= 2:
+            assert home_user not in raw_text, f"Local username leaked in {sample_path.name}"
+        assert "sk-" not in raw_text
+        data = json.loads(raw_text)
+        slug = data["plugin_slug"]
+        files = data["generated_files"]
+        assert inspect_generated_plugin_source(files[f"{slug}.py"], plugin_slug=slug)["safe"] is True
+        assert inspect_generated_test_source(files[f"test_{slug}.py"], plugin_slug=slug)["safe"] is True

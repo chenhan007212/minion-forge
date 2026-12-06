@@ -1,10 +1,10 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index d1bc729..a3ade5f 100644
+index 738393a..2f79185 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -35,6 +35,12 @@ This file tracks package-facing release notes for `openminion`.
-   modified durable rows. The `expected_scope` replay and its consolidation error
-   are unchanged, and the Postgres store is not covered by this change (Refs #950).
+@@ -46,6 +46,12 @@ This file tracks package-facing release notes for `openminion`.
+   new thread; pending-approval and replay handling on the resumed thread are
+   unchanged (Refs #941).
  
 +- Guard process-owned non-UTF-8 interactive CLI TTYs with temporary
 +  `errors="replace"` across parse, bare interactive, handler, and error-exit
@@ -16,9 +16,17 @@ index d1bc729..a3ade5f 100644
  
  - The runtime manager kill switch persists typed `intervention_issued` records
 diff --git a/src/openminion/cli/main.py b/src/openminion/cli/main.py
-index 9bb3d8a..2b137bb 100644
+index 9bb3d8a..88f1f0c 100644
 --- a/src/openminion/cli/main.py
 +++ b/src/openminion/cli/main.py
+@@ -1,6 +1,6 @@
+ from __future__ import annotations
+ 
+-from collections.abc import Iterator, Sequence
++from collections.abc import Callable, Iterator, Sequence
+ from contextlib import contextmanager
+ import os
+ from pathlib import Path
 @@ -262,62 +262,69 @@ def main(argv: Sequence[str] | None = None, *, owns_process: bool = False) -> in
      handling and cleanup are never taken over.
      """
@@ -140,7 +148,7 @@ index 9bb3d8a..2b137bb 100644
  
  
  _ABORT_EXIT_CODES: dict[int, int] = {signal.SIGINT: 130, signal.SIGTERM: 143}
-@@ -345,6 +352,72 @@ def _abort_on_signal(signum: int, _frame: object | None = None) -> None:
+@@ -345,6 +352,74 @@ def _abort_on_signal(signum: int, _frame: object | None = None) -> None:
          os._exit(code)
  
  
@@ -178,7 +186,7 @@ index 9bb3d8a..2b137bb 100644
 +        yield
 +        return
 +
-+    reconfigured: list[Any] = []
++    reconfigured: list[Callable[..., Any]] = []
 +    for stream in (sys.stdout, sys.stderr):
 +        if stream is None:
 +            continue
@@ -187,25 +195,27 @@ index 9bb3d8a..2b137bb 100644
 +            is_tty = bool(getattr(stream, "isatty", lambda: False)())
 +        except (OSError, ValueError):
 +            is_tty = False
++        if not is_tty:
++            continue
++        reconfigure: Callable[..., Any] | None = getattr(stream, "reconfigure", None)
 +        encoding = str(getattr(stream, "encoding", "") or "").lower().replace("_", "-")
 +        if (
-+            is_tty
-+            and callable(getattr(stream, "reconfigure", None))
++            callable(reconfigure)
 +            and encoding
 +            and not (encoding.startswith("utf-") or encoding == "utf8")
 +            and getattr(stream, "errors", None) == "strict"
 +        ):
 +            try:
-+                stream.reconfigure(errors="replace")
-+                reconfigured.append(stream)
++                reconfigure(errors="replace")
++                reconfigured.append(reconfigure)
 +            except (AttributeError, OSError, ValueError):
 +                continue
 +    try:
 +        yield
 +    finally:
-+        for stream in reversed(reconfigured):
++        for restore_reconfigure in reversed(reconfigured):
 +            try:
-+                stream.reconfigure(errors="strict")
++                restore_reconfigure(errors="strict")
 +            except (AttributeError, OSError, ValueError):
 +                continue
 +
@@ -213,7 +223,7 @@ index 9bb3d8a..2b137bb 100644
  @contextmanager
  def _cancel_on_signal(owns_process: bool = False) -> Iterator[None]:
      """Install prompt-exit handlers only when this invocation owns the process."""
-@@ -399,7 +472,9 @@ def _unexpected_error_exit(args: object, exc: BaseException) -> int:
+@@ -399,7 +474,9 @@ def _unexpected_error_exit(args: object, exc: BaseException) -> int:
      detail = str(exc).strip()
      message = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
      one_line = " ".join(message.splitlines())
@@ -224,7 +234,7 @@ index 9bb3d8a..2b137bb 100644
          print_json_payload(
              {
                  "ok": False,
-@@ -408,7 +483,8 @@ def _unexpected_error_exit(args: object, exc: BaseException) -> int:
+@@ -408,7 +485,8 @@ def _unexpected_error_exit(args: object, exc: BaseException) -> int:
                      "message": message,
                      "hint": "rerun with --verbosity verbose for a traceback",
                  },

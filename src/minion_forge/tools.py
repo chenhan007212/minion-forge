@@ -180,7 +180,7 @@ def score_poi_consensus(node_outputs: list[str], quorum_ratio: float = 0.67) -> 
     """Evaluate multi-node Proof-of-Inference agreement and flag dissenting nodes."""
     cleaned = [str(item).strip() for item in node_outputs if str(item).strip()]
     if not cleaned:
-        return {{"consensus_reached": False, "majority_answer": "", "agreement_ratio": 0.0, "node_count": 0}}
+        return {{"consensus_reached": False, "majority_answer": "", "agreement_ratio": 0.0, "node_count": 0, "dissent_count": 0}}
     counts = Counter(cleaned)
     majority_answer, majority_votes = counts.most_common(1)[0]
     ratio = round(majority_votes / len(cleaned), 4)
@@ -223,9 +223,32 @@ def test_poi_consensus_quorum_and_split() -> None:
     ok = module.score_poi_consensus(["42", "42", "42", "41"], quorum_ratio=0.67)
     assert ok["consensus_reached"] is True
     assert ok["majority_answer"] == "42"
+    assert ok["node_count"] == 4
+    assert ok["dissent_count"] == 1
     split = module.score_poi_consensus(["A", "B", "C"], quorum_ratio=0.67)
     assert split["consensus_reached"] is False
     assert split["dissent_count"] == 2
+    empty = module.score_poi_consensus([], quorum_ratio=0.67)
+    assert empty["consensus_reached"] is False
+    assert empty["majority_answer"] == ""
+    assert empty["agreement_ratio"] == 0.0
+    assert empty["node_count"] == 0
+    assert empty["dissent_count"] == 0
+    blank = module.score_poi_consensus(["  ", ""], quorum_ratio=0.67)
+    assert blank["consensus_reached"] is False
+    assert blank["node_count"] == 0
+    assert blank["dissent_count"] == 0
+    single = module.score_poi_consensus(["42"], quorum_ratio=0.67)
+    assert single["consensus_reached"] is True
+    assert single["agreement_ratio"] == 1.0
+    assert single["node_count"] == 1
+    assert single["dissent_count"] == 0
+    padded = module.score_poi_consensus([" 42 ", "42", " 42"], quorum_ratio=0.67)
+    assert padded["consensus_reached"] is True
+    assert padded["agreement_ratio"] == 1.0
+    assert padded["node_count"] == 3
+    strict = module.score_poi_consensus(["42", "42", "42", "41"], quorum_ratio=1.0)
+    assert strict["consensus_reached"] is False
 '''
     return plugin_py, test_py
 
@@ -292,6 +315,25 @@ def test_router_budget_within_and_exceeded() -> None:
     assert ok["projected_turn_ms"] == 24000.0
     over = module.plan_router_budget(20000.0, llm_calls_per_turn=8, max_turn_budget_ms=60000.0)
     assert over["within_budget"] is False
+    exact = module.plan_router_budget(7500.0, llm_calls_per_turn=8, max_turn_budget_ms=60000.0)
+    assert exact["within_budget"] is True
+    assert exact["projected_turn_ms"] == 60000.0
+    zero_hop = module.plan_router_budget(0.0, llm_calls_per_turn=8, max_turn_budget_ms=60000.0)
+    assert zero_hop["projected_turn_ms"] == 0.0
+    assert zero_hop["recommended_timeout_seconds"] >= 30
+    neg_hop = module.plan_router_budget(-50.0, llm_calls_per_turn=8, max_turn_budget_ms=60000.0)
+    assert neg_hop["projected_turn_ms"] == 0.0
+    assert neg_hop["recommended_timeout_seconds"] >= 30
+    zero_calls = module.plan_router_budget(1000.0, llm_calls_per_turn=0, max_turn_budget_ms=60000.0)
+    assert zero_calls["llm_calls_per_turn"] == 1
+    neg_calls = module.plan_router_budget(1000.0, llm_calls_per_turn=-3, max_turn_budget_ms=60000.0)
+    assert neg_calls["llm_calls_per_turn"] == 1
+    neg_budget = module.plan_router_budget(1000.0, llm_calls_per_turn=8, max_turn_budget_ms=-100.0)
+    assert neg_budget["within_budget"] is False
+    extreme = module.plan_router_budget(100000.0, llm_calls_per_turn=10, max_turn_budget_ms=60000.0)
+    assert extreme["projected_turn_ms"] == 1000000.0
+    assert extreme["within_budget"] is False
+    assert extreme["recommended_timeout_seconds"] >= 1500
 '''
     return plugin_py, test_py
 
@@ -426,12 +468,48 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
 
     async_import = "from asyncio import run as _asyncio_run\n" if is_async_tool else ""
     invoke_expr = _invoke(call_args_repr)
-    requires_numeric_metric = any(k in f"{slug} {goal}".lower() for k in ("p95", "latency"))
-    metric_assert = (
-        '    assert any(("p95" in str(k).lower() or "latency" in str(k).lower()) and isinstance(v, (int, float)) and not isinstance(v, bool) for k, v in out.items()), "Expected numeric p95/latency metric key in returned dict"\n'
-        if requires_numeric_metric
-        else ""
+    lowered_goal = f"{slug} {goal}".lower()
+    requires_numeric_metric = any(k in lowered_goal for k in ("p95", "latency"))
+    is_poi_goal = (not requires_numeric_metric) and any(
+        k in lowered_goal for k in ("poi", "consensus", "quorum")
     )
+    is_budget_goal = (not requires_numeric_metric) and (not is_poi_goal) and any(
+        k in lowered_goal for k in ("budget", "sla", "timeout", "router")
+    )
+
+    str_list_arg_idx = next(
+        (
+            idx
+            for idx, (_, val) in enumerate(arg_specs)
+            if isinstance(val, list) and bool(val) and all(isinstance(elem, str) for elem in val)
+        ),
+        None,
+    )
+    num_arg_idx = next(
+        (
+            idx
+            for idx, (_, val) in enumerate(arg_specs)
+            if isinstance(val, (int, float)) and not isinstance(val, bool)
+        ),
+        None,
+    )
+
+    if requires_numeric_metric:
+        metric_assert = (
+            '    assert any(("p95" in str(k).lower() or "latency" in str(k).lower()) and isinstance(v, (int, float)) and not isinstance(v, bool) for k, v in out.items()), "Expected numeric p95/latency metric key in returned dict"\n'
+        )
+    elif is_poi_goal:
+        metric_assert = (
+            '    assert any(any(tok in str(k).lower() for tok in ("consensus", "quorum", "agreed", "reached")) and isinstance(v, bool) for k, v in out.items()) or ("status" in out), "Expected boolean consensus/quorum key or status in returned dict"\n'
+            '    assert any(any(tok in str(k).lower() for tok in ("ratio", "score", "agreement", "count", "votes")) and isinstance(v, (int, float)) and not isinstance(v, bool) for k, v in out.items()), "Expected numeric agreement/ratio/count metric key in returned dict"\n'
+        )
+    elif is_budget_goal:
+        metric_assert = (
+            '    assert any(any(tok in str(k).lower() for tok in ("within", "ok", "budget", "sla", "pass")) and isinstance(v, bool) for k, v in out.items()) or ("status" in out), "Expected boolean budget/sla decision key or status in returned dict"\n'
+            '    assert any(any(tok in str(k).lower() for tok in ("projected", "timeout", "budget", "ms", "seconds")) and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 for k, v in out.items()), "Expected non-negative numeric budget/timeout metric in returned dict"\n'
+        )
+    else:
+        metric_assert = ""
     smoke_block = (
         f"def test_tool_deterministic_smoke() -> None:\n"
         f"    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
@@ -474,6 +552,80 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
             f"    out = {single_invoke}\n"
             "    assert isinstance(out, dict)\n"
             '    assert any(("p95" in str(k).lower() or "latency" in str(k).lower()) and isinstance(v, (int, float)) and not isinstance(v, bool) and abs(float(v) - 120.0) < 1e-6 for k, v in out.items()), f"Expected single-element [120.0] p95/latency metric == 120.0, got {out!r}"\n'
+        )
+    elif tool_fn_name and is_poi_goal and str_list_arg_idx is not None:
+        empty_specs = list(arg_specs)
+        empty_specs[str_list_arg_idx] = (arg_specs[str_list_arg_idx][0], [])
+        empty_invoke = _invoke(_format_call_args(empty_specs))
+
+        blank_specs = list(arg_specs)
+        blank_specs[str_list_arg_idx] = (arg_specs[str_list_arg_idx][0], ["   ", ""])
+        blank_invoke = _invoke(_format_call_args(blank_specs))
+
+        single_specs = list(arg_specs)
+        single_specs[str_list_arg_idx] = (arg_specs[str_list_arg_idx][0], ["42"])
+        single_invoke = _invoke(_format_call_args(single_specs))
+
+        split_specs = list(arg_specs)
+        split_specs[str_list_arg_idx] = (arg_specs[str_list_arg_idx][0], ["node-a", "node-b", "node-c"])
+        split_invoke = _invoke(_format_call_args(split_specs))
+
+        boundary_blocks = (
+            "\n\n"
+            "def test_empty_poi_outputs_boundary() -> None:\n"
+            "    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
+            "    module = load_plugin_module(discovered[0])\n"
+            f"    for out in ({empty_invoke}, {blank_invoke}):\n"
+            "        assert isinstance(out, dict)\n"
+            '        decision_vals = [v for k, v in out.items() if any(tok in str(k).lower() for tok in ("consensus", "quorum", "agreed", "reached")) and isinstance(v, bool)]\n'
+            "        if decision_vals:\n"
+            '            assert all(v is False for v in decision_vals), f"Expected consensus=False on empty/blank PoI outputs, got {out!r}"\n'
+            "        else:\n"
+            '            assert str(out.get("status", "")).lower() in {"no_data", "empty", "no_consensus", "failed"}, f"Expected empty/no_consensus status, got {out!r}"\n\n\n'
+            "def test_single_and_split_poi_boundary() -> None:\n"
+            "    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
+            "    module = load_plugin_module(discovered[0])\n"
+            f"    single = {single_invoke}\n"
+            "    assert isinstance(single, dict)\n"
+            '    single_decisions = [v for k, v in single.items() if any(tok in str(k).lower() for tok in ("consensus", "quorum", "agreed", "reached")) and isinstance(v, bool)]\n'
+            '    assert all(v is True for v in single_decisions), f"Expected consensus=True on single PoI output, got {single!r}"\n'
+            f"    split = {split_invoke}\n"
+            "    assert isinstance(split, dict)\n"
+            '    split_decisions = [v for k, v in split.items() if any(tok in str(k).lower() for tok in ("consensus", "quorum", "agreed", "reached")) and isinstance(v, bool)]\n'
+            '    assert all(v is False for v in split_decisions), f"Expected consensus=False on 3-way split PoI outputs, got {split!r}"\n'
+        )
+    elif tool_fn_name and is_budget_goal and num_arg_idx is not None:
+        sample_num = arg_specs[num_arg_idx][1]
+        is_int_arg = isinstance(sample_num, int) and not isinstance(sample_num, bool)
+
+        zero_specs = list(arg_specs)
+        zero_specs[num_arg_idx] = (arg_specs[num_arg_idx][0], 0 if is_int_arg else 0.0)
+        zero_invoke = _invoke(_format_call_args(zero_specs))
+
+        neg_specs = list(arg_specs)
+        neg_specs[num_arg_idx] = (arg_specs[num_arg_idx][0], -50 if is_int_arg else -50.0)
+        neg_invoke = _invoke(_format_call_args(neg_specs))
+
+        extreme_specs = list(arg_specs)
+        extreme_specs[num_arg_idx] = (arg_specs[num_arg_idx][0], 1000000 if is_int_arg else 1000000.0)
+        extreme_invoke = _invoke(_format_call_args(extreme_specs))
+
+        boundary_blocks = (
+            "\n\n"
+            "def test_zero_and_negative_budget_boundary() -> None:\n"
+            "    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
+            "    module = load_plugin_module(discovered[0])\n"
+            f"    for out in ({zero_invoke}, {neg_invoke}):\n"
+            "        assert isinstance(out, dict)\n"
+            '        numeric_metrics = [v for k, v in out.items() if any(tok in str(k).lower() for tok in ("projected", "timeout", "ms", "seconds")) and isinstance(v, (int, float)) and not isinstance(v, bool)]\n'
+            '        assert all(v >= 0 for v in numeric_metrics), f"Expected non-negative budget/timeout metrics for zero/negative input, got {out!r}"\n\n\n'
+            "def test_extreme_budget_boundary() -> None:\n"
+            "    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
+            "    module = load_plugin_module(discovered[0])\n"
+            f"    out = {extreme_invoke}\n"
+            "    assert isinstance(out, dict)\n"
+            '    within_vals = [v for k, v in out.items() if "within" in str(k).lower() and isinstance(v, bool)]\n'
+            '    assert all(v is False for v in within_vals), f"Expected within_budget=False for extreme latency input, got {out!r}"\n'
         )
 
     return (

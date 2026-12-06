@@ -143,10 +143,30 @@ class StudioHandler(BaseHTTPRequestHandler):
                 {
                     "issue": 940,
                     "branch": "fix/windows-console-encoding-940",
-                    "title": "fix(cli): add interactive TTY encoding boundary and lossless JSON fallback (refs #940)",
+                    "title": "fix(cli): bound non-UTF-8 TTY errors and ASCII JSON fallback",
                     "patch_available": bool(patch_text),
                     "patch": patch_text,
                     "guide": guide_text,
+                    "contributions": [
+                        {
+                            "kind": "PR",
+                            "number": 984,
+                            "refs": "#940",
+                            "status": "Open · Awaiting CI & Merge",
+                            "url": "https://github.com/OpenMinion/openminion/pull/984",
+                            "title": "fix(cli): bound non-UTF-8 TTY errors and ASCII JSON fallback",
+                            "summary": "Process-owned interactive cp936/cp1252 TTY boundary + strict preflight single-write ASCII JSON fallback; rebased cleanly at 8109305.",
+                        },
+                        {
+                            "kind": "Original Bug Issue",
+                            "number": 1006,
+                            "refs": "BUG-INDENT-STRIP-0125",
+                            "status": "Open · Awaiting Triage",
+                            "url": "https://github.com/OpenMinion/openminion/issues/1006",
+                            "title": "llm(providers): _sanitize_visible_assistant_text strips leading indentation from content lines",
+                            "summary": "Discovered while building MinionForge: message_payloads.py:93 unconditionally strips leading spaces/tabs across OpenAI, OpenRouter, and Ollama responses. MinionForge works around this locally via _preserve_code_indentation_workaround().",
+                        },
+                    ],
                 },
             )
             return

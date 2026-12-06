@@ -28,6 +28,7 @@ runs/generated_plugins/
 runs/live_*.json
 runs/forge-*.json
 !runs/sample_trace.json
+!runs/sample_trace_*.json
 !runs/audit_report.json
 
 # OS / IDE files
