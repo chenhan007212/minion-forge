@@ -24,27 +24,54 @@ from minion_forge.ui.server import serve_studio
 from minion_forge.workflow import list_saved_traces, run_forge_workflow
 
 
-_WIN_ABS_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s'\",;)]+")
+_HOST_OS = os.name
+_WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WIN_ABS_PATH_RE = re.compile(r"(?:(?<=^)|(?<=[\s'\"(\[=,]))[A-Za-z]:[\\/](?!/)[^\s'\",;)\]]*")
+_UNC_PATH_RE = re.compile(r"\\\\[^\s'\",;)\]]+")
+_POSIX_ABS_PATH_RE = re.compile(r"(?:(?<=^)|(?<=[\s'\"(\[=,]))/(?:[^\s'\",;)\]]+)")
+
+
+def _extract_safe_leaf(raw_path: str) -> str:
+    """Extract a clean basename across Windows, UNC, and POSIX path formats."""
+    cleaned = raw_path.replace("\\", "/").rstrip("/")
+    if not cleaned:
+        return ""
+    leaf = cleaned.rsplit("/", 1)[-1]
+    if len(leaf) == 2 and leaf[1] == ":" and leaf[0].isalpha():
+        return ""
+    return leaf
 
 
 def _format_cli_path(raw_path: str) -> str:
     """Display workspace-relative paths cleanly and redact host prefixes otherwise."""
-    try:
-        rel = Path(raw_path).resolve().relative_to(Path.cwd().resolve())
-        return "." if rel == Path(".") else f"./{rel.as_posix()}"
-    except (OSError, ValueError):
-        redacted = redact_paths(raw_path)
-        has_drive = len(redacted) >= 2 and redacted[1] == ":" and redacted[0].isalpha()
-        still_abs = (
-            Path(redacted).is_absolute()
-            or redacted.startswith("/")
-            or redacted.startswith("\\")
-            or has_drive
-        )
-        if still_abs:
-            leaf = raw_path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-            return f"<OUTSIDE_WORKSPACE>/{leaf}" if leaf else "<OUTSIDE_WORKSPACE>"
-        return redacted.replace("\\", "/")
+    is_win_drive = bool(_WIN_DRIVE_PREFIX_RE.match(raw_path))
+    is_unc = raw_path.startswith("\\\\")
+    is_posix_abs = raw_path.startswith("/")
+    foreign_abs = (
+        (_HOST_OS != "nt" and (is_win_drive or is_unc))
+        or (_HOST_OS == "nt" and (is_posix_abs or is_unc))
+    )
+    if not foreign_abs:
+        try:
+            rel = Path(raw_path).resolve().relative_to(Path.cwd().resolve())
+            return "." if rel == Path(".") else f"./{rel.as_posix()}"
+        except (OSError, ValueError):
+            pass
+
+    redacted = redact_paths(raw_path)
+    has_drive = bool(_WIN_DRIVE_PREFIX_RE.match(redacted)) or (
+        len(redacted) == 2 and redacted[1] == ":" and redacted[0].isalpha()
+    )
+    still_abs = (
+        Path(redacted).is_absolute()
+        or redacted.startswith("/")
+        or redacted.startswith("\\")
+        or has_drive
+    )
+    if still_abs:
+        leaf = _extract_safe_leaf(raw_path)
+        return f"<OUTSIDE_WORKSPACE>/{leaf}" if leaf else "<OUTSIDE_WORKSPACE>"
+    return redacted.replace("\\", "/")
 
 
 def _sanitize_cli_error(text: str, *, known_paths: Sequence[str] = ()) -> str:
@@ -68,7 +95,9 @@ def _sanitize_cli_error(text: str, *, known_paths: Sequence[str] = ()) -> str:
     for raw_variant, replacement in variants:
         cleaned = cleaned.replace(raw_variant, replacement)
     cleaned = redact_paths(cleaned)
-    return _WIN_ABS_PATH_RE.sub("<HOST_PATH>", cleaned)
+    cleaned = _WIN_ABS_PATH_RE.sub("<HOST_PATH>", cleaned)
+    cleaned = _UNC_PATH_RE.sub("<HOST_PATH>", cleaned)
+    return _POSIX_ABS_PATH_RE.sub("<HOST_PATH>", cleaned)
 
 
 @contextmanager

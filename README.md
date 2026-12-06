@@ -10,7 +10,7 @@
 
 | Area | Verified Evidence |
 | :--- | :--- |
-| **Automated Suite & CI** | **`18 passed`** MinionForge + **`8 passed`** upstream `#940` (**`26 passed` combined**); live CI badge / [GitHub Actions](https://github.com/chenhan007212/minion-forge/actions) (`4/4` matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`; latest verified push `c194aa0` / [Run `#47650465499`](https://github.com/chenhan007212/minion-forge/actions/runs/47650465499); macOS untested) |
+| **Automated Suite & CI** | **`18 passed`** MinionForge + **`8 passed`** upstream `#940` (**`26 passed` combined**); live CI badge / [GitHub Actions (`ci.yml`)](https://github.com/chenhan007212/minion-forge/actions) (`4/4` cross-platform matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`; macOS untested) |
 | **Live Self-Healing Samples (`glm-4-flash`)** | **`2/2` live domain samples** ([`runs/sample_trace.json`](./runs/sample_trace.json) interactive latency + [`runs/sample_trace_poi.json`](./runs/sample_trace_poi.json) PoI consensus, both `llm_dynamic` with real retry repair) |
 | **Portable Bundle Export** | CLI `minion-forge export` & Web Studio `.zip` download (`GET /api/runs/<run_id>/export.zip`) — allowlisted files only, **AST-checked & SHA-256 checksum-consistent** *(not cryptographically signed)*, refuses symlinks & non-empty target dirs |
 | **Windows 11 Audit** | **`10/10 PASS`** across OpenMinion `0.1.25` building blocks (`7` clean, `3` blocks with `5` documented findings in [`runs/audit_report.json`](./runs/audit_report.json)) |
@@ -115,7 +115,7 @@ MinionForge orchestrates a **5-stage self-healing OpenMinion `0.1.25`** pipeline
 
 ## Platform Support & Quickstart
 
-- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`18 passed`** local / **`8 passed`** upstream = **`26 passed`** combined); live GitHub Actions workflow [`ci.yml`](https://github.com/chenhan007212/minion-forge/actions) (`4/4` matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`; latest verified push `c194aa0` / [Run `#47650465499`](https://github.com/chenhan007212/minion-forge/actions/runs/47650465499)); **macOS untested**.
+- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`18 passed`** local / **`8 passed`** upstream = **`26 passed`** combined); live GitHub Actions workflow [`ci.yml`](https://github.com/chenhan007212/minion-forge/actions) (`4/4` cross-platform matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`); **macOS untested**.
 
 ### 1. Create Environment & Install
 

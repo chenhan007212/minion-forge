@@ -17,7 +17,7 @@ import zipfile
 
 import pytest
 
-from minion_forge.cli import _format_cli_path, main as cli_main
+from minion_forge.cli import _format_cli_path, _sanitize_cli_error, main as cli_main
 from minion_forge.config import (
     PROJECT_ROOT,
     build_openminion_config,
@@ -1707,9 +1707,24 @@ def test_export_security_guards_and_denied_run_rejection(tmp_path: Path, monkeyp
 
 
 def test_cli_privacy_redacts_paths_and_silences_openminion_logs(tmp_path: Path, monkeypatch, capsys) -> None:
-    # 1. Non-home / outside-workspace absolute paths never leak raw host paths
+    # 1. Non-home / outside-workspace / root / foreign-OS absolute paths never leak raw host paths
     assert _format_cli_path("C:\\Windows\\Temp\\mf_abs_probe") == "<OUTSIDE_WORKSPACE>/mf_abs_probe"
     assert _format_cli_path("/var/tmp/mf_abs_probe") == "<OUTSIDE_WORKSPACE>/mf_abs_probe"
+    assert _format_cli_path("C:\\") == "<OUTSIDE_WORKSPACE>"
+    assert _format_cli_path("/") == "<OUTSIDE_WORKSPACE>"
+    assert _format_cli_path("\\\\fileserver\\share\\secret.zip") == "<OUTSIDE_WORKSPACE>/secret.zip"
+    with monkeypatch.context() as mp:
+        mp.setattr("minion_forge.cli._HOST_OS", "posix")
+        assert _format_cli_path("C:\\Windows\\Temp\\mf_abs_probe") == "<OUTSIDE_WORKSPACE>/mf_abs_probe"
+        assert _format_cli_path("C:\\") == "<OUTSIDE_WORKSPACE>"
+        assert _format_cli_path("\\\\fileserver\\share\\secret.zip") == "<OUTSIDE_WORKSPACE>/secret.zip"
+
+    assert _sanitize_cli_error("failed at /var/tmp/mf_secret") == "failed at <HOST_PATH>"
+    assert _sanitize_cli_error("failed at \\\\fileserver\\share\\secret.txt") == "failed at <HOST_PATH>"
+    assert (
+        _sanitize_cli_error("see https://example.com/a/b and <OUTSIDE_WORKSPACE>/ok")
+        == "see https://example.com/a/b and <OUTSIDE_WORKSPACE>/ok"
+    )
 
     runs_dir = tmp_path / "runs"
     artifacts = run_forge_workflow(
