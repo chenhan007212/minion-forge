@@ -10,13 +10,14 @@
 
 | Area | Verified Evidence |
 | :--- | :--- |
-| **Automated Suite & CI** | **`18 passed`** MinionForge + **`8 passed`** upstream `#940` (**`26 passed` combined**); live CI badge / [GitHub Actions (`ci.yml`)](https://github.com/chenhan007212/minion-forge/actions) (`4/4` cross-platform matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`; macOS untested) |
+| **Automated Suite & CI** | **`20 passed`** MinionForge + **`8 passed`** upstream `#940` (**`28 passed` combined**); live CI badge / [GitHub Actions (`ci.yml`)](https://github.com/chenhan007212/minion-forge/actions) (`4/4` cross-platform matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`; macOS untested) |
 | **Live Self-Healing Samples (`glm-4-flash`)** | **`2/2` live domain samples** ([`runs/sample_trace.json`](./runs/sample_trace.json) interactive latency + [`runs/sample_trace_poi.json`](./runs/sample_trace_poi.json) PoI consensus, both `llm_dynamic` with real retry repair) |
+| **Cortensor Public Telemetry** | Host-layer read-only probe ([`docs/CORTENSOR_INTEGRATION.md`](./docs/CORTENSOR_INTEGRATION.md), [`runs/cortensor_live_probe.json`](./runs/cortensor_live_probe.json)) evaluates 4-sample client-side `/health` HTTP RTT in clean `APIRuntime` (`degraded`, `p95_ms: 3649.09`) alongside separate 24h `/public/stats/summary` telemetry (`incident`, `oss-120b no_pinned_capacity`) |
 | **Portable Bundle Export** | CLI `minion-forge export` & Web Studio `.zip` download (`GET /api/runs/<run_id>/export.zip`) — allowlisted files only, **AST-checked & SHA-256 checksum-consistent** *(not cryptographically signed)*, refuses symlinks & non-empty target dirs |
 | **Windows 11 Audit** | **`10/10 PASS`** across OpenMinion `0.1.25` building blocks (`7` clean, `3` blocks with `5` documented findings in [`runs/audit_report.json`](./runs/audit_report.json)) |
 | **Upstream OpenMinion** | PR [`#984`](https://github.com/OpenMinion/openminion/pull/984) (`Refs #940`, `8109305`, **Open · Awaiting CI & Merge**) & original bug [`#1006`](https://github.com/OpenMinion/openminion/issues/1006) (`BUG-INDENT-STRIP-0125`, **Open · Confirmed by `@wireindevice`**, bounded proposal supported, awaiting Dec 9 UTC hold checkpoint) |
 
-> **Non-Claims:** `safety.py` + stripped-env `pytest` is a best-effort static pre-check, **not** an OS or container sandbox. The `2/2` live samples demonstrate self-healing behavior rather than a statistical success-rate claim. Router SLA/budget contracts are verified offline via automated unit tests (no live Cortensor network call claimed).
+> **Non-Claims:** `safety.py` + stripped-env `pytest` is a best-effort static pre-check, **not** an OS or container sandbox. The `2/2` live samples demonstrate self-healing behavior rather than a statistical success-rate claim. `minion-forge cortensor-probe` uses **public read-only Cortensor production telemetry; no Portal inference key used**, keeps Router SLA/budget boundary verification offline via unit tests, and runs offline-mocked tests in CI.
 
 ![MinionForge Web Studio — Trace-colored 5-stage SVG and self-healing timeline](./docs/studio_trace.png)
 *[Live trace `forge-0e09bf989e`: Stage 1 self-healed across 2 attempts; the `[act] closure judgment unavailable` prose line is an expected upstream OpenMinion warning—the run completed via independent Stage 2 & Stage 3 artifact verification.]*
@@ -32,13 +33,14 @@
 # 1. Install into a virtual environment (no API key needed for echo/tests/UI)
 python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 
-# 2. Run the automated verification suite (18 passed)
+# 2. Run the automated verification suite (20 passed)
 .\.venv\Scripts\python.exe -m pytest -v
 
-# 3. Launch the 4-tab Web Studio, run offline forge, or export a verified bundle
+# 3. Launch Web Studio, run offline forge, export a bundle, or replay Cortensor telemetry
 .\.venv\Scripts\python.exe -m minion_forge ui
 .\.venv\Scripts\python.exe -m minion_forge forge --mode echo --goal "Build a Cortensor router SLA check plugin"
 .\.venv\Scripts\python.exe -m minion_forge export --run-id forge-0e09bf989e --out .\cortensor_node_health.zip
+.\.venv\Scripts\python.exe -m minion_forge cortensor-probe --from-snapshot runs/cortensor_live_probe.json
 ```
 
 ## How the 5-Stage Self-Healing Pipeline Works
@@ -115,7 +117,7 @@ MinionForge orchestrates a **5-stage self-healing OpenMinion `0.1.25`** pipeline
 
 ## Platform Support & Quickstart
 
-- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`18 passed`** local / **`8 passed`** upstream = **`26 passed`** combined); live GitHub Actions workflow [`ci.yml`](https://github.com/chenhan007212/minion-forge/actions) (`4/4` cross-platform matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`); **macOS untested**.
+- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`20 passed`** local / **`8 passed`** upstream = **`28 passed`** combined); live GitHub Actions workflow [`ci.yml`](https://github.com/chenhan007212/minion-forge/actions) (`4/4` cross-platform matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`); **macOS untested**.
 
 ### 1. Create Environment & Install
 
@@ -166,6 +168,10 @@ python3.11 -m venv .venv
 # AST-checked & SHA-256 checksum-consistent; refuses symlinks and non-empty target directories)
 .\.venv\Scripts\python.exe -m minion_forge export --run-id forge-0e09bf989e --out .\exported_plugins
 .\.venv\Scripts\python.exe -m minion_forge export --run-id forge-0e09bf989e --out .\cortensor_node_health.zip
+
+# Cortensor public read-only telemetry (~2-3s offline snapshot replay; ~10-15s live probe, no API key)
+.\.venv\Scripts\python.exe -m minion_forge cortensor-probe --from-snapshot runs/cortensor_live_probe.json
+.\.venv\Scripts\python.exe -m minion_forge cortensor-probe --run-id forge-0e09bf989e --samples 4 --save
 ```
 
 **Linux (POSIX):**
@@ -176,6 +182,8 @@ python3.11 -m venv .venv
 .venv/bin/python -m minion_forge replay
 .venv/bin/python -m minion_forge export --run-id forge-0e09bf989e --out ./exported_plugins
 .venv/bin/python -m minion_forge export --run-id forge-0e09bf989e --out ./cortensor_node_health.zip
+.venv/bin/python -m minion_forge cortensor-probe --from-snapshot runs/cortensor_live_probe.json
+.venv/bin/python -m minion_forge cortensor-probe --run-id forge-0e09bf989e --samples 4 --save
 ```
 
 ### 4. Launch the Web Studio
@@ -200,6 +208,7 @@ Open `http://127.0.0.1:8765` to explore the trace-colored 5-stage SVG workflow, 
 
 - [`BUILDING_BLOCKS_TESTED.md`](./BUILDING_BLOCKS_TESTED.md) — 10-building-block verification matrix (`runs/audit_report.json`)
 - [`WHAT_WE_LEARNED.md`](./WHAT_WE_LEARNED.md) — Windows 11 & OpenMinion `0.1.25` engineering findings (`BUG-INDENT-STRIP-0125`, `openminiond` lock, `#940`, `#949`, latency amplification)
+- [`docs/CORTENSOR_INTEGRATION.md`](./docs/CORTENSOR_INTEGRATION.md) — Two-chain Cortensor public read-only telemetry integration (`runs/cortensor_live_probe.json`)
 - [`patches/OPENMINION_PR_940_GUIDE.md`](./patches/OPENMINION_PR_940_GUIDE.md) — Scope & Non-Goals matrix and PR steps for `OpenMinion/openminion#940`
 - [`docs/THREAT_MODEL.md`](./docs/THREAT_MODEL.md) — Explicit security controls, CPython AST boundary non-goals, and production isolation guidance
 - [`STATUS.md`](./STATUS.md) — Current capabilities, test coverage, and known limitations (`v0.3.1`)

@@ -49,14 +49,15 @@ Record at 1080p or 720p (`demo.mp4` or unlisted YouTube/Loom). **NEVER open `.en
   - Show Attempt #1 failing with `NameError: name 'math' is not defined` -> Attempt #2 self-healing + `4 passed in 2.08s` (covering manifest, smoke, `[] -> no_data`, and `[120.0] -> 120.0`).
   - Show `cortensor_node_health.py` handling empty `[]` safely, sorting `latencies: list[float]`, and computing `p95_ms`, with Stage 3 live activation returning `{"status": "healthy", "p95_ms": 520.0, "sample_count": 4}` and manifest `"verified": true`.
 
-### 1:10 – 1:30 | Interactive Approval & Zero-Residue Deny (15s)
+### 1:10 – 1:25 | Interactive Approval & Zero-Residue Deny (15s)
 - Run offline `echo --interactive-approve` answering `n` (`"n" | .\.venv\Scripts\python.exe -m minion_forge forge --mode echo --interactive-approve --goal "demo deny"`) and show zero plugin bundle written on disk, then point to Stage 1 `ALLOW` (attempts 1 & 2) + Stage 2 real LLM `DENY` on `probe_permission_boundary` in `forge-0e09bf989e`.
 
-### 1:30 – 1:45 | Stage 2 Real Verifier Proof & Portable Bundle Export
-- In **Tab 2 / JSON**, show `tool_audit`: `check_plugin_safety`, `validate_plugin_manifest`, and `run_plugin_tests` (`4 passed in 1.99s`) executed inside `subagent()` + `Handoff`, not copied from Stage 1, then click **`Download bundle (.zip)`** (or run `minion-forge export --run-id forge-0e09bf989e --out .\exported_plugins`) to show clean `OPENMINION_PLUGIN_PATHS` portability.
+### 1:25 – 1:50 | Stage 2 Verifier, Bundle Export & Live Cortensor Telemetry (`cortensor-probe`, 25s)
+- In **Tab 2 / JSON**, show `tool_audit`: `check_plugin_safety`, `validate_plugin_manifest`, and `run_plugin_tests` (`4 passed in 1.99s`) executed inside `subagent()` + `Handoff`, not copied from Stage 1, then run `minion-forge export --run-id forge-0e09bf989e --out .\exported_plugins` (or click **`Download bundle (.zip)`**) for clean `OPENMINION_PLUGIN_PATHS` portability.
+- Run `.\.venv\Scripts\python.exe -m minion_forge cortensor-probe --from-snapshot runs/cortensor_live_probe.json` (~2–3s offline replay; or `--samples 4 --save` ~10–15s live): show the forged `cortensor_node_health` plugin running in a fresh `APIRuntime` on `4-sample client-side gateway HTTP RTT` (`degraded`, `p95_ms: 3649.09`) alongside separate host-layer findings from `api.cortensor.app` (`incident`, `oss-120b no_pinned_capacity`, **public read-only Cortensor production telemetry; no Portal inference key used**).
 
-### 1:45 – 2:00 | 10/10 Audit, Automated Suite & Upstream Contributions (`#984` & `#1006`)
-- Run `.\.venv\Scripts\python.exe -m pytest -v` (`18 passed`) and `.\.venv\Scripts\python.exe -m minion_forge audit` (`10/10 PASS`, `5` findings), then briefly click **Tab 4 — Upstream Contributions (#984 & #1006)** (`8 passed`, `8109305` `git apply --check` clean).
+### 1:50 – 2:00 | 10/10 Audit, Automated Suite & Upstream Contributions (`#984` & `#1006`)
+- Run `.\.venv\Scripts\python.exe -m pytest -v` (`20 passed`) and `.\.venv\Scripts\python.exe -m minion_forge audit` (`10/10 PASS`, `5` findings), then briefly click **Tab 4 — Upstream Contributions (#984 & #1006)** (`8 passed`, `8109305` `git apply --check` clean).
 
 ---
 

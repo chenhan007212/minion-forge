@@ -19,6 +19,15 @@ from minion_forge.config import (
     DEFAULT_SAMPLE_TRACE_PATH,
     redact_paths,
 )
+from minion_forge.cortensor_probe import (
+    CortensorProbeError,
+    DEFAULT_CORTENSOR_GATEWAY_URL,
+    DEFAULT_PROBE_RUN_ID,
+    DEFAULT_PROBE_SNAPSHOT_FILENAME,
+    DEFAULT_PROBE_THRESHOLD_MS,
+    replay_cortensor_probe_snapshot,
+    run_cortensor_probe,
+)
 from minion_forge.exporter import ExportError, export_plugin_bundle
 from minion_forge.ui.server import serve_studio
 from minion_forge.workflow import list_saved_traces, run_forge_workflow
@@ -195,6 +204,26 @@ def _build_parser() -> argparse.ArgumentParser:
     export_p.add_argument("--out", required=True, help="Destination plugin root directory or .zip file path")
     export_p.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
 
+    probe_p = sub.add_parser(
+        "cortensor-probe",
+        help="Probe public read-only Cortensor telemetry and evaluate gateway HTTP RTT using a forged plugin",
+    )
+    probe_p.add_argument("--run-id", default=DEFAULT_PROBE_RUN_ID, help="Completed latency plugin run_id to evaluate")
+    probe_p.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
+    probe_p.add_argument("--gateway-url", default=DEFAULT_CORTENSOR_GATEWAY_URL, help="Cortensor gateway base URL")
+    probe_p.add_argument("--samples", type=int, default=4, help="Sequential /health HTTP RTT sample count (1-10)")
+    probe_p.add_argument("--timeout", type=float, default=10.0, help="Per-request HTTP timeout in seconds (1-30)")
+    probe_p.add_argument(
+        "--probe-threshold-ms",
+        type=float,
+        default=None,
+        help=f"Gateway RTT healthy threshold in ms (default: {DEFAULT_PROBE_THRESHOLD_MS})",
+    )
+    probe_p.add_argument("--save", action="store_true", help="Save sanitized snapshot to runs/cortensor_live_probe.json")
+    probe_p.add_argument("--out", default=None, help="Optional custom JSON path to save the live probe snapshot")
+    probe_p.add_argument("--from-snapshot", default=None, help="Replay a saved probe snapshot offline in APIRuntime")
+    probe_p.add_argument("--verbose", action="store_true", help="Show verbose OpenMinion runtime logs on stderr")
+
     return parser
 
 
@@ -319,5 +348,64 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(json.dumps(_sanitize_cli_export_summary(summary), indent=2, ensure_ascii=True))
         return 0
+
+    if args.command == "cortensor-probe":
+        if args.from_snapshot and (args.save or args.out):
+            print(
+                "minion-forge: cortensor-probe failed: --from-snapshot cannot be combined with --save or --out.",
+                file=sys.stderr,
+            )
+            return 1
+
+        runs_dir_path = Path(args.runs_dir)
+        save_path: Path | None = None
+        if args.out:
+            save_path = Path(args.out)
+        elif args.save:
+            save_path = runs_dir_path / DEFAULT_PROBE_SNAPSHOT_FILENAME
+
+        known_paths = [
+            args.runs_dir,
+            args.from_snapshot or "",
+            args.out or "",
+            str(save_path) if save_path is not None else "",
+        ]
+        try:
+            with _cli_logging_guard(verbose=bool(args.verbose)):
+                if args.from_snapshot:
+                    report = replay_cortensor_probe_snapshot(
+                        snapshot_path=Path(args.from_snapshot),
+                        runs_dir=runs_dir_path,
+                        run_id=args.run_id,
+                        probe_threshold_ms=args.probe_threshold_ms,
+                    )
+                    stdout_payload = dict(report)
+                    stdout_payload["snapshot_source"] = _format_cli_path(args.from_snapshot)
+                    print(json.dumps(stdout_payload, indent=2, ensure_ascii=True))
+                    return 0
+
+                report = run_cortensor_probe(
+                    runs_dir=runs_dir_path,
+                    run_id=args.run_id,
+                    gateway_url=args.gateway_url,
+                    samples=args.samples,
+                    timeout=args.timeout,
+                    probe_threshold_ms=(
+                        args.probe_threshold_ms
+                        if args.probe_threshold_ms is not None
+                        else DEFAULT_PROBE_THRESHOLD_MS
+                    ),
+                    save_path=save_path,
+                )
+        except (CortensorProbeError, ExportError, OSError, ValueError) as exc:
+            err_text = _sanitize_cli_error(str(exc), known_paths=known_paths)
+            print(f"minion-forge: cortensor-probe failed: {err_text}", file=sys.stderr)
+            return 1
+
+        stdout_payload = dict(report)
+        if save_path is not None:
+            stdout_payload["saved_path"] = _format_cli_path(str(save_path))
+        print(json.dumps(stdout_payload, indent=2, ensure_ascii=True))
+        return 1 if report["health"]["samples_succeeded"] == 0 and not report["telemetry"]["ok"] else 0
 
     return 1

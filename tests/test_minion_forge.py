@@ -25,6 +25,11 @@ from minion_forge.config import (
     redact_paths,
     redact_secrets,
 )
+from minion_forge.cortensor_probe import (
+    CortensorProbeError,
+    replay_cortensor_probe_snapshot,
+    run_cortensor_probe,
+)
 from minion_forge.exporter import (
     ExportNotFoundError,
     ExportSecurityError,
@@ -1836,3 +1841,234 @@ def test_cli_privacy_redacts_paths_and_silences_openminion_logs(tmp_path: Path, 
     export_err = capsys.readouterr().err
     for forbidden in (str(outside_zip), home_str, "C:\\Users"):
         assert forbidden not in export_err
+
+
+def test_cortensor_probe_live_mocked_chains_and_edge_cases(tmp_path: Path) -> None:
+    repo_runs = PROJECT_ROOT / "runs"
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    for name in ("sample_trace.json", "sample_trace_poi.json"):
+        (runs_dir / name).write_text((repo_runs / name).read_text(encoding="utf-8"), encoding="utf-8")
+
+    health_payload = {
+        "service": "cortensor-api-gateway",
+        "environment": "prod",
+        "status": "ok",
+        "maintenance_mode": None,
+        "router_capacity": {"redis_target": "redis://internal:6379"},
+        "models": [
+            {
+                "alias": "gemma4",
+                "router_pool": "Managed router pool",
+                "routes": ["Pool route 2"],
+                "session_count": 4,
+                "capacity_state": "active_capacity",
+            },
+            {
+                "alias": "oss-120b",
+                "router_pool": "Managed router pool",
+                "routes": [],
+                "session_count": 0,
+                "capacity_state": "no_pinned_capacity",
+            },
+        ],
+    }
+    stats_payload = {
+        "generated_at": "2026-12-06T14:58:07Z",
+        "window": {"label": "Last 24 hours", "range": "24h", "bucket_minutes": 15},
+        "cache": {"state": "hit"},
+        "status": {"state": "incident", "headline": "Partial service disruption"},
+        "summary": {
+            "requests_total": 8,
+            "requests_completed": 4,
+            "requests_failed": 4,
+            "success_rate": 0.5,
+            "p50_latency_ms": 20714.0,
+            "p95_latency_ms": 443680.0,
+        },
+        "charts": {
+            "latency": {
+                "series": [
+                    {"bucket_start": "2026-12-06T00:00:00Z", "p50_latency_ms": None, "p95_latency_ms": None},
+                    {"bucket_start": "2026-12-06T03:00:00Z", "p50_latency_ms": 14501.0, "p95_latency_ms": 14501.0},
+                    {"bucket_start": "2026-12-06T10:30:00Z", "p50_latency_ms": 48050.0, "p95_latency_ms": 443680.0},
+                ]
+            }
+        },
+    }
+
+    rtts_iter = iter([1120.5, 1450.25, 1980.0, 1310.75])
+
+    def _ok_fetcher(url: str, *, timeout: float = 10.0):
+        if url.endswith("/health"):
+            return 200, next(rtts_iter, 1120.5), health_payload
+        if url.endswith("/public/stats/summary"):
+            return 200, 1850.0, stats_payload
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    report = run_cortensor_probe(
+        runs_dir=runs_dir,
+        run_id="forge-0e09bf989e",
+        samples=4,
+        probe_threshold_ms=3000.0,
+        fetcher=_ok_fetcher,
+    )
+    serialized = json.dumps(report)
+    assert "redis_target" not in serialized
+    assert report["telemetry"]["non_null_bucket_count"] == 2
+    assert report["telemetry"]["total_buckets"] == 3
+    assert report["plugin"]["smoke_input"]["latencies"] == report["health"]["rtt_ms"]
+    assert report["plugin"]["smoke_input"]["latencies"] == [1120.5, 1450.25, 1980.0, 1310.75]
+    assert report["plugin"]["input_label"] == "4-sample client-side gateway HTTP RTT"
+    assert report["plugin"]["smoke_output"]["status"] == "healthy"
+    assert report["host_verdict"]["gateway_status"] == "healthy"
+    assert report["host_verdict"]["telemetry_status"] == "incident"
+    assert report["host_verdict"]["capacity_warnings"] == ["oss-120b"]
+
+    # Partial /health failure (1 of 4 raises HTTPError 500)
+    partial_calls = {"health": 0}
+
+    def _partial_fetcher(url: str, *, timeout: float = 10.0):
+        if url.endswith("/health"):
+            partial_calls["health"] += 1
+            if partial_calls["health"] == 2:
+                raise urllib.error.HTTPError(url, 500, "Server Error", None, io.BytesIO(b"err"))
+            return 200, 900.0, health_payload
+        return 200, 1200.0, {"charts": {"latency": {"series": []}}}
+
+    partial = run_cortensor_probe(runs_dir=runs_dir, samples=4, fetcher=_partial_fetcher)
+    assert partial["health"]["samples_succeeded"] == 3
+    assert partial["health"]["samples_failed"] == 1
+    assert len(partial["health"]["rtt_ms"]) == 3
+    assert partial["host_verdict"]["gateway_status"] == "degraded"
+    assert partial["telemetry"]["non_null_bucket_count"] == 0
+    assert partial["telemetry"]["summary"] == {}
+
+    # Total failure (timeout on /health, HTTP 500 on /public/stats/summary)
+    def _fail_fetcher(url: str, *, timeout: float = 10.0):
+        if url.endswith("/health"):
+            raise TimeoutError("timed out")
+        raise urllib.error.HTTPError(url, 500, "Down", None, io.BytesIO(b"down"))
+
+    total_fail = run_cortensor_probe(runs_dir=runs_dir, samples=2, fetcher=_fail_fetcher)
+    assert total_fail["health"]["samples_succeeded"] == 0
+    assert total_fail["plugin"]["smoke_output"]["status"] == "no_data"
+    assert total_fail["host_verdict"]["gateway_status"] == "unreachable"
+    assert total_fail["host_verdict"]["telemetry_status"] == "unavailable"
+
+    # Incompatible non-latency PoI plugin raises CortensorProbeError
+    with pytest.raises(CortensorProbeError, match="latencies"):
+        run_cortensor_probe(runs_dir=runs_dir, run_id="forge-3e51980d11", samples=1, fetcher=_ok_fetcher)
+
+    # Unsafe URLs and invalid sample counts raise CortensorProbeError
+    for bad_url in ("file:///C:/Windows/win.ini", "http://example.com", "https://user:pass@api.cortensor.app"):
+        with pytest.raises(CortensorProbeError):
+            run_cortensor_probe(runs_dir=runs_dir, gateway_url=bad_url, samples=1, fetcher=_ok_fetcher)
+    for bad_samples in (0, 11):
+        with pytest.raises(CortensorProbeError):
+            run_cortensor_probe(runs_dir=runs_dir, samples=bad_samples, fetcher=_ok_fetcher)
+
+
+def test_cortensor_probe_snapshot_replay_and_cli_privacy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo_runs = PROJECT_ROOT / "runs"
+
+    def _mock_fetcher(url: str, *, timeout: float = 10.0):
+        if url.endswith("/health"):
+            return 200, 1420.0, {"status": "ok", "models": []}
+        return 200, 1100.0, {"status": {"state": "ok"}, "summary": {"success_rate": 1.0}}
+
+    snap_path = tmp_path / "probe_snap.json"
+    saved = run_cortensor_probe(
+        runs_dir=repo_runs,
+        run_id="forge-0e09bf989e",
+        samples=2,
+        save_path=snap_path,
+        fetcher=_mock_fetcher,
+    )
+    assert saved["mode"] == "live_probe"
+    assert snap_path.exists()
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "minion_forge",
+            "cortensor-probe",
+            "--from-snapshot",
+            str(snap_path),
+            "--runs-dir",
+            str(repo_runs),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    replay_out = json.loads(proc.stdout)
+    assert replay_out["mode"] == "snapshot_replay"
+    assert replay_out["plugin"]["registered_tool"] == "plugin.cortensor_node_health.check_health"
+    assert replay_out["plugin"]["smoke_input"]["latencies"] == [1420.0, 1420.0]
+
+    home_str = str(Path.home())
+    combined = proc.stdout + "\n" + proc.stderr
+    for forbidden in (
+        home_str,
+        home_str.replace("\\", "/"),
+        home_str.replace("\\", "\\\\"),
+        "C:\\Users",
+        "C:\\\\Users",
+        "AppData",
+        "INFO openminion.",
+        "BrainBridgeService",
+    ):
+        assert forbidden not in combined
+
+    # Reject --from-snapshot combined with --save
+    rc_bad_combo = cli_main(
+        ["cortensor-probe", "--from-snapshot", str(snap_path), "--save", "--runs-dir", str(repo_runs)]
+    )
+    assert rc_bad_combo == 1
+    assert "--from-snapshot" in capsys.readouterr().err
+
+    # Symlink refusal on --from-snapshot and --out sanitizes host paths on stderr
+    orig_is_symlink = Path.is_symlink
+
+    def _fake_symlink(self: Path) -> bool:
+        if self.name in {"sym_snap.json", "sym_out.json"}:
+            return True
+        return orig_is_symlink(self)
+
+    sym_snap = tmp_path / "sym_snap.json"
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "is_symlink", _fake_symlink)
+        rc_sym_snap = cli_main(
+            ["cortensor-probe", "--from-snapshot", str(sym_snap), "--runs-dir", str(repo_runs)]
+        )
+    assert rc_sym_snap == 1
+    snap_err = capsys.readouterr().err
+    for forbidden in (str(tmp_path), home_str, "C:\\Users"):
+        assert forbidden not in snap_err
+
+    sym_out = tmp_path / "sym_out.json"
+    monkeypatch.setattr("minion_forge.cortensor_probe._http_get_json", _mock_fetcher)
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "is_symlink", _fake_symlink)
+        rc_sym_out = cli_main(
+            ["cortensor-probe", "--samples", "1", "--out", str(sym_out), "--runs-dir", str(repo_runs)]
+        )
+    assert rc_sym_out == 1
+    out_err = capsys.readouterr().err
+    for forbidden in (str(tmp_path), home_str, "C:\\Users"):
+        assert forbidden not in out_err
+
+    # Verify tracked runs/cortensor_live_probe.json replays cleanly offline
+    tracked_snap = repo_runs / "cortensor_live_probe.json"
+    assert tracked_snap.exists()
+    tracked_replay = replay_cortensor_probe_snapshot(snapshot_path=tracked_snap, runs_dir=repo_runs)
+    assert tracked_replay["mode"] == "snapshot_replay"
+    assert tracked_replay["plugin"]["registered_tool"] == "plugin.cortensor_node_health.check_health"
+    assert tracked_replay["plugin"]["smoke_input"]["latencies"] == tracked_replay["health"]["rtt_ms"]
