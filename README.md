@@ -1,11 +1,43 @@
 # MinionForge `v0.3.1`
 
-> **Self-Healing OpenMinion `0.1` Dynamic Plugin Forge with Best-Effort AST Pre-Check, Non-Executed LLM Test Artifacts + Deterministic Pytest Harness, Pre-Write Approval Gate, Real `subagent()` Verifier Execution, Live `APIRuntime` Activation, Windows 11 Audit, Upstream `#940` PR Mitigation, and CSRF-Hardened Web Studio**  
 > Built for **Cortensor Hackathon #5** (`openminion>=0.1.25,<0.2.0`, MIT License).
 
-## What MinionForge Does
+**MinionForge** turns a natural-language Cortensor builder goal into a verified, live-loaded OpenMinion `0.1.25` local manifest plugin through a 5-stage self-healing pipeline. Candidate plugin code and non-executed LLM test drafts are screened in memory via a best-effort AST static pre-check before an explicit pre-write approval gate writes only MinionForge's deterministic contract pytest harness and checksum-stamped bundle to disk. Every completed plugin is independently re-tested inside a real `subagent()` verifier, live-loaded in a fresh `APIRuntime` smoke check, and exportable as a clean directory or `.zip` archive via CLI or Web Studio.
 
-**MinionForge** takes a natural-language Cortensor builder goal (for example, *"Build a Cortensor node health and p95 latency monitor plugin"*) and orchestrates a **5-stage self-healing OpenMinion `0.1.25`** pipeline where the LLM dynamically authors, repairs, verifies, and live-loads a contract-v1 local manifest plugin:
+## Verification & Evidence Snapshot
+
+| Area | Verified Evidence |
+| :--- | :--- |
+| **Automated Suite & CI** | **`17 passed`** MinionForge + **`8 passed`** upstream `#940` (**`25 passed` combined**); GitHub Actions **4/4 green, 0 warnings** on `065f9ad` (`ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`, [Run `#47646209063`](https://github.com/chenhan007212/minion-forge/actions/runs/47646209063); macOS untested) |
+| **Live Self-Healing Samples (`glm-4-flash`)** | **`2/2` live domain samples** (`forge-0e09bf989e` interactive latency + `forge-3e51980d11` PoI consensus, both `llm_dynamic` with real retry repair; *not a statistical success-rate claim*; Router SLA/budget verified offline via unit tests) |
+| **Portable Bundle Export** | CLI `minion-forge export` & Web Studio `.zip` download (`GET /api/runs/<run_id>/export.zip`) — allowlisted files only, **AST-checked & SHA-256 checksum-consistent** *(not cryptographically signed)*, refuses symlinks & non-empty target dirs |
+| **Windows 11 Audit** | **`10/10 PASS`** across OpenMinion `0.1.25` building blocks (`7` clean, `3` blocks with `5` documented findings in [`runs/audit_report.json`](./runs/audit_report.json)) |
+| **Upstream OpenMinion** | PR [`#984`](https://github.com/OpenMinion/openminion/pull/984) (`Refs #940`, `8109305`, **Open · Awaiting CI & Merge**) & original bug [`#1006`](https://github.com/OpenMinion/openminion/issues/1006) (`BUG-INDENT-STRIP-0125`, **Open · Confirmed by `@wireindevice`**, bounded proposal supported, awaiting Dec 9 UTC hold checkpoint) |
+
+![MinionForge Web Studio — Trace-colored 5-stage SVG and self-healing timeline](./docs/studio_trace.png)
+
+![MinionForge Web Studio — Verified plugin bundle export and live APIRuntime activation](./docs/studio_export.png)
+
+## 3-Command Quickstart
+
+**Windows PowerShell** *(for Linux/POSIX commands, see [Platform Support & Quickstart](#platform-support--quickstart) below)*:
+
+```powershell
+# 1. Install into a virtual environment (no API key needed for echo/tests/UI)
+python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+
+# 2. Run the automated verification suite (17 passed)
+.\.venv\Scripts\python.exe -m pytest -v
+
+# 3. Launch the 4-tab Web Studio, run offline forge, or export a verified bundle
+.\.venv\Scripts\python.exe -m minion_forge ui
+.\.venv\Scripts\python.exe -m minion_forge forge --mode echo --goal "Build a Cortensor router SLA check plugin"
+.\.venv\Scripts\python.exe -m minion_forge export --run-id forge-0e09bf989e --out .\cortensor_node_health.zip
+```
+
+## How the 5-Stage Self-Healing Pipeline Works
+
+MinionForge orchestrates a **5-stage self-healing OpenMinion `0.1.25`** pipeline where the LLM dynamically authors, repairs, verifies, and live-loads a contract-v1 local manifest plugin:
 
 ```text
 [0. Runtime Intake Stream]      APIRuntime.submit_turn() + RuntimeTurnHandle.stream()
@@ -77,7 +109,7 @@
 
 ## Platform Support & Quickstart
 
-- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`17 passed`** local / **`8 passed`** upstream = **`25 passed`** combined); **GitHub Actions CI 4/4 green on `cb12606`** (`ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`, `run #47636956484`; latest local export commits pending push & CI re-run); **macOS untested**.
+- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`17 passed`** local / **`8 passed`** upstream = **`25 passed`** combined); **GitHub Actions CI 4/4 green, 0 warnings on `065f9ad`** (`ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`, [Run `#47646209063`](https://github.com/chenhan007212/minion-forge/actions/runs/47646209063); Step 3 docs/screenshots commit pending push & CI re-run); **macOS untested**.
 
 ### 1. Create Environment & Install
 
