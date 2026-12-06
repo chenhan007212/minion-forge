@@ -6,12 +6,42 @@ import argparse
 import json
 from pathlib import Path
 import sys
-from typing import Sequence
+from typing import Any, Sequence
 
-from minion_forge.config import DEFAULT_AUDIT_REPORT_PATH, DEFAULT_RUNS_DIR, DEFAULT_SAMPLE_TRACE_PATH
+from minion_forge.config import (
+    DEFAULT_AUDIT_REPORT_PATH,
+    DEFAULT_RUNS_DIR,
+    DEFAULT_SAMPLE_TRACE_PATH,
+    redact_paths,
+)
 from minion_forge.exporter import ExportError, export_plugin_bundle
 from minion_forge.ui.server import serve_studio
 from minion_forge.workflow import list_saved_traces, run_forge_workflow
+
+
+def _format_cli_path(raw_path: str) -> str:
+    """Display workspace-relative paths cleanly and redact host prefixes otherwise."""
+    try:
+        rel = Path(raw_path).resolve().relative_to(Path.cwd().resolve())
+        return "." if rel == Path(".") else f"./{rel.as_posix()}"
+    except (OSError, ValueError):
+        return redact_paths(raw_path)
+
+
+def _sanitize_cli_export_summary(summary: dict[str, Any]) -> dict[str, Any]:
+    """Strip host-specific absolute paths from CLI export stdout summaries."""
+    sanitized = dict(summary)
+    if "output_path" in sanitized:
+        sanitized["output_path"] = _format_cli_path(str(sanitized["output_path"]))
+    if "bundle_dir" in sanitized:
+        sanitized["bundle_dir"] = _format_cli_path(str(sanitized["bundle_dir"]))
+    if isinstance(sanitized.get("files"), list):
+        slug = str(sanitized.get("plugin_slug") or "").strip("/")
+        sanitized["files"] = [
+            f"{slug}/{Path(str(item)).name}" if slug else Path(str(item)).name
+            for item in sanitized["files"]
+        ]
+    return sanitized
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -168,9 +198,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 out_path=Path(args.out),
             )
         except (ExportError, OSError) as exc:
-            print(f"minion-forge: export failed: {exc}", file=sys.stderr)
+            print(f"minion-forge: export failed: {redact_paths(str(exc))}", file=sys.stderr)
             return 1
-        print(json.dumps(summary, indent=2, ensure_ascii=True))
+        print(json.dumps(_sanitize_cli_export_summary(summary), indent=2, ensure_ascii=True))
         return 0
 
     return 1

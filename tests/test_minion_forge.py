@@ -1397,10 +1397,17 @@ def test_export_plugin_bundle_dir_and_zip_roundtrip_and_portability(tmp_path: Pa
         ]
     )
     assert rc_dir == 0
-    dir_summary = json.loads(capsys.readouterr().out)
+    dir_stdout = capsys.readouterr().out
+    dir_summary = json.loads(dir_stdout)
     assert dir_summary["ok"] is True
     assert dir_summary["format"] == "dir"
     assert dir_summary["source"] == "disk_bundle"
+    assert dir_summary["files"] == [
+        "export_probe/SKILL.md",
+        "export_probe/export_probe.manifest.json",
+        "export_probe/export_probe.py",
+        "export_probe/test_export_probe.py",
+    ]
     exported_bundle = dir_out / "export_probe"
     actual_names = sorted(p.name for p in exported_bundle.rglob("*"))
     assert actual_names == sorted([
@@ -1427,9 +1434,17 @@ def test_export_plugin_bundle_dir_and_zip_roundtrip_and_portability(tmp_path: Pa
         ]
     )
     assert rc_zip == 0
-    zip_summary = json.loads(capsys.readouterr().out)
+    zip_stdout = capsys.readouterr().out
+    zip_summary = json.loads(zip_stdout)
     assert zip_summary["ok"] is True
     assert zip_summary["format"] == "zip"
+    home_str = str(Path.home())
+    for cli_out in (dir_stdout, zip_stdout):
+        assert home_str not in cli_out
+        assert home_str.replace("\\", "/") not in cli_out
+        assert home_str.replace("\\", "\\\\") not in cli_out
+        assert "C:\\Users" not in cli_out
+        assert "C:\\\\Users" not in cli_out
     expected_members = sorted([
         "export_probe/SKILL.md",
         "export_probe/export_probe.manifest.json",
@@ -1568,7 +1583,8 @@ def test_export_security_guards_and_denied_run_rejection(tmp_path: Path, monkeyp
         )
         == 1
     )
-    _ = capsys.readouterr()
+    dirty_err = capsys.readouterr().err
+    assert str(Path.home()) not in dirty_err
     assert not (dirty_bundle / "sec_probe.py").exists()
     assert not (dirty_bundle / "sec_probe.manifest.json").exists()
 

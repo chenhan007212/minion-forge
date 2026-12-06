@@ -69,6 +69,7 @@ Record at 1080p or 720p (`demo.mp4` or unlisted YouTube/Loom). **NEVER open `.en
      ```powershell
      $FORK_DIR = (Resolve-Path "..\community-projects").Path
      $ZIP_PATH = Join-Path $FORK_DIR "apps\minion-forge.zip"
+     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$FORK_DIR\apps\minion-forge"
      New-Item -ItemType Directory -Force -Path "$FORK_DIR\apps\minion-forge" | Out-Null
      git archive --format=zip -o $ZIP_PATH HEAD
      Expand-Archive -Path $ZIP_PATH -DestinationPath "$FORK_DIR\apps\minion-forge" -Force
