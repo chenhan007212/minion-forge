@@ -4,7 +4,7 @@
 
 > Built for **Cortensor Hackathon #5** (`openminion>=0.1.25,<0.2.0`, MIT License).
 
-> **Other tools report what broke. MinionForge dynamically authors, self-heals, gates before disk write, exports, and live-loads verified OpenMinion plugins.**
+> **Report-only probes show what broke. MinionForge also authors, self-heals, gates before disk write, exports, and live-loads the fix.**
 
 **MinionForge** turns a natural-language Cortensor builder goal into a verified, live-loaded OpenMinion `0.1.25` local manifest plugin through a 5-stage self-healing pipeline. Candidate plugin code and non-executed LLM test drafts pass a best-effort AST static pre-check *(bypassable in CPython; not an OS sandbox)* and an explicit pre-write approval gate before writing MinionForge's deterministic pytest harness and checksum-stamped bundle to disk. Every completed **live** plugin is independently re-tested inside a real `subagent()` verifier, live-loaded in a fresh `APIRuntime` smoke check, and exportable as a clean directory or `.zip` archive via CLI or Web Studio.
 

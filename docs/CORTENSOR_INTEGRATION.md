@@ -18,7 +18,7 @@ Client-side HTTP RTT samples and server-side 24-hour inference aggregates belong
    - Measures `N` sequential `GET https://api.cortensor.app/health` requests (default `samples=4`).
    - Exports the verified `cortensor_node_health` bundle into a clean temporary directory via `export_plugin_bundle()`, loads it into a fresh `APIRuntime`, and passes **only** the `4-sample client-side gateway HTTP RTT` list into `plugin.cortensor_node_health.check_health(latencies=rtt_ms, threshold_ms=3000.0)`.
 2. **Chain B — Host-Layer Production Telemetry Verdict (No Plugin Mutation):**
-   - Fetches `GET https://api.cortensor.app/public/stats/summary` once and extracts strictly allowlisted public fields from `/health` (`models[]` pools/sessions; internal targets such as `router_capacity` are excluded) and `/public/stats/summary` (`status`, `summary`, and non-null `charts.latency.series` buckets).
+   - Fetches `GET https://api.cortensor.app/public/stats/summary` once and extracts strictly allowlisted public fields from `/health` (`models[]` session counts plus Cortensor's public anonymized display labels `router_pool` / `routes` such as `"Managed router pool"` and `"Pool route 2"`; internal targets such as `router_capacity` / `redis_target` are excluded) and `/public/stats/summary` (`status`, `summary`, and non-null `charts.latency.series` buckets).
    - Evaluates `host_verdict.telemetry_status` and `host_verdict.capacity_warnings` directly at the host layer without feeding aggregate buckets into `check_health()`.
 
 ---

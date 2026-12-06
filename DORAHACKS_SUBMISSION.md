@@ -6,7 +6,7 @@
 `MinionForge`
 
 ### One-Line Tagline
-Other tools report what broke. MinionForge dynamically authors, self-heals, gates before disk write, exports, and live-loads verified OpenMinion `0.1` plugins — backed by deterministic test harness isolation, best-effort AST static pre-checks, real `subagent()` verifier execution, 10-block Windows 11 audit, upstream `#940` PR mitigation, and CSRF-hardened Web Studio.
+Report-only probes show what broke. MinionForge also authors, self-heals, gates before disk write, exports, and live-loads verified OpenMinion `0.1` plugins — backed by deterministic test harness isolation, best-effort AST static pre-checks, real `subagent()` verifier execution, host-layer read-only Cortensor telemetry evaluation, 10-block Windows 11 audit, upstream `#940` PR mitigation, and CSRF-hardened Web Studio.
 
 ### Summary & OpenMinion `0.1.25` SDK Integration
 **MinionForge (`v0.3.1`)** turns a natural-language Cortensor builder goal into a verified, live-tested OpenMinion local manifest plugin (`<slug>.manifest.json`, `<slug>.py` with `REGISTRAR = build_registrar(...)`, `SKILL.md`, deterministic `test_<slug>.py`, and non-executable `llm_suggested_tests.py.txt`) through a **5-stage self-healing OpenMinion `0.1.25` workflow**:
