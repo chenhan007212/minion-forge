@@ -26,6 +26,7 @@ from minion_forge.safety import (
 from minion_forge.tools import (
     activate_plugin_in_runtime_impl,
     build_forge_tools,
+    detect_goal_domain,
     run_plugin_tests_impl,
     scaffold_plugin_bundle_impl,
     select_blueprint_sources,
@@ -34,6 +35,7 @@ from minion_forge.tools import (
 )
 from minion_forge.ui.server import create_studio_server
 from minion_forge.workflow import (
+    PRESET_GOALS,
     _extract_fenced_python_blocks,
     _preserve_code_indentation_workaround,
     _sanitize_preview_text,
@@ -311,6 +313,8 @@ def test_tool_scopes_and_end_to_end_echo_workflow(tmp_path: Path) -> None:
     assert artifacts.trace["verification"]["live_plugin_loaded"] is True
     assert artifacts.trace["verification"]["permission_deny_enforced"] is True
     assert len(artifacts.trace["timeline"]) == 5
+    assert artifacts.trace["timeline"][0]["status"] == "completed"
+    assert artifacts.trace["timeline"][-1]["status"] == "completed"
     manifest_text = artifacts.trace["generated_files"]["cortensor_poi_consensus.manifest.json"]
     assert json.loads(manifest_text)["provenance"]["verified"] is True
 
@@ -388,6 +392,10 @@ def test_studio_http_server_endpoints_and_csrf_guards(tmp_path: Path) -> None:
             assert "MinionForge v0.3.1" in html
             assert "svg-stage-0" in html
             assert "svg-meta-0" in html
+            assert "s0 && s0.status !== 'skipped'" not in html
+            assert "s4 && s4.status !== 'skipped'" not in html
+            assert "s0.status === 'failed'" in html
+            assert "s4.status === 'failed'" in html
             assert "Upstream Contributions (#984 &amp; #1006)" in html or "Upstream Contributions (#984 & #1006)" in html
 
         with urllib.request.urlopen(f"{base}/api/health") as resp:
@@ -1026,7 +1034,12 @@ def test_frame_introspection_and_stdlib_module_leaks_are_blocked(tmp_path: Path)
 def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None:
     placeholder_test = "def test_placeholder() -> None:\n    assert True\n"
 
-    # 1. PoI positive (dynamic LLM style -> 4 passed deterministic tests + runtime smoke)
+    # 0. Canonical domain detection on ALL 3 verbatim PRESET_GOALS (per_hop_latency_ms must NOT hijack Router -> latency)
+    assert detect_goal_domain(slug="cortensor_node_health", goal=PRESET_GOALS[0]["goal"]) == "latency"
+    assert detect_goal_domain(slug="cortensor_poi_consensus", goal=PRESET_GOALS[1]["goal"]) == "poi"
+    assert detect_goal_domain(slug="cortensor_router_budget", goal=PRESET_GOALS[2]["goal"]) == "budget"
+
+    # 1. PoI positive using verbatim PRESET_GOALS[1] (dynamic LLM style -> 4 passed deterministic tests + runtime smoke)
     poi_ok_py = (
         "from __future__ import annotations\n"
         "from collections import Counter\n"
@@ -1053,7 +1066,7 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     poi_root = tmp_path / "poi_ok"
     poi_res = write_plugin_bundle_impl(
         plugin_slug="poi_probe",
-        goal="Build a Cortensor Proof-of-Inference consensus scoring plugin",
+        goal=PRESET_GOALS[1]["goal"],
         output_dir=str(poi_root),
         plugin_code=poi_ok_py,
         test_code=placeholder_test,
@@ -1061,6 +1074,10 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     )
     assert poi_res["ok"] is True
     assert poi_res["deterministic_test_safety"]["safe"] is True
+    poi_test_text = (Path(poi_res["bundle_dir"]) / "test_poi_probe.py").read_text(encoding="utf-8")
+    assert "def test_empty_poi_outputs_boundary" in poi_test_text
+    assert "def test_single_and_split_poi_boundary" in poi_test_text
+    assert "test_empty_latencies_boundary" not in poi_test_text
     poi_test = run_plugin_tests_impl(bundle_dir=poi_res["bundle_dir"])
     assert poi_test["ok"] is True, poi_test
     assert "4 passed" in poi_test["stdout"]
@@ -1083,7 +1100,7 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     )
     pc_res = write_plugin_bundle_impl(
         plugin_slug="poi_crash",
-        goal="Build a Cortensor PoI consensus scoring plugin",
+        goal=PRESET_GOALS[1]["goal"],
         output_dir=str(tmp_path / "poi_crash"),
         plugin_code=poi_empty_crash_py,
         test_code=placeholder_test,
@@ -1110,7 +1127,7 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     )
     ph_res = write_plugin_bundle_impl(
         plugin_slug="poi_hc",
-        goal="Build a Cortensor PoI consensus scoring plugin",
+        goal=PRESET_GOALS[1]["goal"],
         output_dir=str(tmp_path / "poi_hc"),
         plugin_code=poi_hardcoded_py,
         test_code=placeholder_test,
@@ -1118,9 +1135,35 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     )
     ph_fail = run_plugin_tests_impl(bundle_dir=ph_res["bundle_dir"])
     assert ph_fail["ok"] is False
-    assert "Expected consensus=False on 3-way split PoI outputs" in ph_fail["stdout"]
+    assert "consensus=False on 3-way split PoI outputs" in ph_fail["stdout"]
 
-    # 4. Router budget positive (dynamic LLM style -> 4 passed deterministic tests + runtime smoke)
+    # 3b. PoI negative (c): missing boolean consensus key must NOT vacuous-pass all([])
+    poi_missing_bool_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.poi_nobool.score', min_scope='READ_ONLY', idempotent=True)\n"
+        "def score_poi(node_outputs: list[str]) -> dict[str, Any]:\n"
+        "    if not [s.strip() for s in node_outputs if s.strip()]:\n"
+        "        return {'status': 'empty', 'agreement_ratio': 0.0}\n"
+        "    return {'status': 'ok', 'agreement_ratio': 1.0}\n\n"
+        "class PoiNoBoolPlugin(Plugin):\n"
+        "    name = 'poi_nobool'\n\n"
+        "REGISTRAR = build_registrar(score_poi.tool_family_spec(module_id='poi_nobool'))\n"
+    )
+    pnb_res = write_plugin_bundle_impl(
+        plugin_slug="poi_nobool",
+        goal=PRESET_GOALS[1]["goal"],
+        output_dir=str(tmp_path / "poi_nobool"),
+        plugin_code=poi_missing_bool_py,
+        test_code=placeholder_test,
+        trusted_blueprint_tests=False,
+    )
+    pnb_fail = run_plugin_tests_impl(bundle_dir=pnb_res["bundle_dir"])
+    assert pnb_fail["ok"] is False
+    assert "Expected non-empty consensus=True on single PoI output" in pnb_fail["stdout"]
+
+    # 4. Router budget positive using verbatim PRESET_GOALS[2] (dynamic LLM style -> 4 passed + runtime smoke)
     router_ok_py = (
         "from __future__ import annotations\n"
         "from typing import Any\n"
@@ -1133,6 +1176,7 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
         "        'within_budget': projected <= float(max_turn_budget_ms),\n"
         "        'projected_turn_ms': projected,\n"
         "        'recommended_timeout_seconds': max(30, int((projected * 1.5) / 1000.0) + 1),\n"
+        "        'llm_calls_per_turn': calls,\n"
         "    }\n\n"
         "class RouterProbePlugin(Plugin):\n"
         "    name = 'router_probe'\n\n"
@@ -1141,7 +1185,7 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     router_root = tmp_path / "router_ok"
     router_res = write_plugin_bundle_impl(
         plugin_slug="router_probe",
-        goal="Build a Cortensor router SLA and timeout budget planner plugin",
+        goal=PRESET_GOALS[2]["goal"],
         output_dir=str(router_root),
         plugin_code=router_ok_py,
         test_code=placeholder_test,
@@ -1149,6 +1193,10 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     )
     assert router_res["ok"] is True
     assert router_res["deterministic_test_safety"]["safe"] is True
+    router_test_text = (Path(router_res["bundle_dir"]) / "test_router_probe.py").read_text(encoding="utf-8")
+    assert "def test_zero_and_negative_budget_boundary" in router_test_text
+    assert "def test_extreme_budget_boundary" in router_test_text
+    assert "test_empty_latencies_boundary" not in router_test_text
     router_test = run_plugin_tests_impl(bundle_dir=router_res["bundle_dir"])
     assert router_test["ok"] is True, router_test
     assert "4 passed" in router_test["stdout"]
@@ -1169,7 +1217,7 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     )
     rn_res = write_plugin_bundle_impl(
         plugin_slug="router_neg",
-        goal="Build a Cortensor router SLA budget plugin",
+        goal=PRESET_GOALS[2]["goal"],
         output_dir=str(tmp_path / "router_neg"),
         plugin_code=router_neg_py,
         test_code=placeholder_test,
@@ -1177,7 +1225,7 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     )
     rn_fail = run_plugin_tests_impl(bundle_dir=rn_res["bundle_dir"])
     assert rn_fail["ok"] is False
-    assert "Expected non-negative budget/timeout metrics" in rn_fail["stdout"]
+    assert "non-negative budget/timeout metrics" in rn_fail["stdout"]
 
     # 6. Router budget negative (b): hardcoded within_budget=True fails test_extreme_budget_boundary
     router_hc_py = (
@@ -1193,7 +1241,7 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     )
     rh_res = write_plugin_bundle_impl(
         plugin_slug="router_hc",
-        goal="Build a Cortensor router SLA budget plugin",
+        goal=PRESET_GOALS[2]["goal"],
         output_dir=str(tmp_path / "router_hc"),
         plugin_code=router_hc_py,
         test_code=placeholder_test,
@@ -1201,7 +1249,32 @@ def test_poi_and_router_deterministic_boundary_contracts(tmp_path: Path) -> None
     )
     rh_fail = run_plugin_tests_impl(bundle_dir=rh_res["bundle_dir"])
     assert rh_fail["ok"] is False
-    assert "Expected within_budget=False for extreme latency input" in rh_fail["stdout"]
+    assert "within_budget=False for extreme latency input" in rh_fail["stdout"]
+
+    # 6b. Router budget negative (c): missing numeric budget/timeout & within keys must NOT vacuous-pass all([])
+    router_missing_keys_py = (
+        "from __future__ import annotations\n"
+        "from typing import Any\n"
+        "from openminion.tools import Plugin, build_registrar, tool\n\n"
+        "@tool(name='plugin.router_nokeys.plan', min_scope='READ_ONLY', idempotent=True)\n"
+        "def plan_budget(per_hop_latency_ms: float, llm_calls_per_turn: int = 8) -> dict[str, Any]:\n"
+        "    return {'status': 'ok', 'count': 1}\n\n"
+        "class RouterNoKeysPlugin(Plugin):\n"
+        "    name = 'router_nokeys'\n\n"
+        "REGISTRAR = build_registrar(plan_budget.tool_family_spec(module_id='router_nokeys'))\n"
+    )
+    rmk_res = write_plugin_bundle_impl(
+        plugin_slug="router_nokeys",
+        goal=PRESET_GOALS[2]["goal"],
+        output_dir=str(tmp_path / "router_nokeys"),
+        plugin_code=router_missing_keys_py,
+        test_code=placeholder_test,
+        trusted_blueprint_tests=False,
+    )
+    rmk_fail = run_plugin_tests_impl(bundle_dir=rmk_res["bundle_dir"])
+    assert rmk_fail["ok"] is False
+    assert "Expected non-empty non-negative budget/timeout metrics" in rmk_fail["stdout"]
+    assert "Expected non-empty within_budget=False" in rmk_fail["stdout"]
 
 
 def test_list_saved_traces_discovers_multi_sample_traces_and_sample_integrity(tmp_path: Path) -> None:

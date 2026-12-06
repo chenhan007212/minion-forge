@@ -47,6 +47,7 @@ from minion_forge.safety import (
 from minion_forge.tools import (
     activate_plugin_in_runtime_impl,
     build_forge_tools,
+    detect_goal_domain,
     mark_manifest_verified,
     run_plugin_tests_impl,
     select_blueprint_sources,
@@ -154,19 +155,8 @@ def _sanitize_preview_text(
     return head.rstrip() + "..."
 
 
-def _detect_goal_domain(*, slug: str, goal: str) -> str:
-    lowered = f"{slug} {goal}".lower()
-    if any(k in lowered for k in ("p95", "latency")):
-        return "latency"
-    if any(k in lowered for k in ("poi", "consensus", "quorum")):
-        return "poi"
-    if any(k in lowered for k in ("budget", "sla", "timeout", "router")):
-        return "budget"
-    return "generic"
-
-
 def _build_domain_repair_hint(*, slug: str, goal: str) -> str:
-    domain = _detect_goal_domain(slug=slug, goal=goal)
+    domain = detect_goal_domain(slug=slug, goal=goal)
     if domain == "latency":
         return (
             "if empty-list or single-element boundary tests failed, guard "
@@ -194,7 +184,7 @@ def _build_domain_repair_hint(*, slug: str, goal: str) -> str:
 
 def _build_dynamic_author_prompt(*, slug: str, goal: str) -> str:
     class_name = "".join(part.capitalize() for part in slug.split("_") if part) + "Plugin"
-    domain = _detect_goal_domain(slug=slug, goal=goal)
+    domain = detect_goal_domain(slug=slug, goal=goal)
     if domain == "latency":
         domain_rules = (
             f"   - Take 1-2 simple typed parameters matching the goal (e.g. `latencies: list[float], threshold_ms: float = 1000.0`), "
@@ -574,6 +564,7 @@ def run_forge_workflow(
                 timeline.append(
                     {
                         "stage": "0_runtime_intake_stream",
+                        "status": "completed",
                         "api": "APIRuntime.submit_turn + RuntimeTurnHandle.stream",
                         "duration_ms": int((time.perf_counter() - t0) * 1000),
                         "chunk_kinds": [c.kind for c in intake_chunks],
@@ -1167,6 +1158,7 @@ def run_forge_workflow(
                 timeline.append(
                     {
                         "stage": "4_memory_and_diagnostics",
+                        "status": "completed",
                         "api": "MemoryBundle(export/save/load/import) + APIRuntime.runtime_posture",
                         "duration_ms": int((time.perf_counter() - t4) * 1000),
                         "memory_bundle_version": reloaded_bundle.version,

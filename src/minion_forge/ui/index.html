@@ -410,8 +410,15 @@
       const attempts = run.attempts || [];
 
       const s0 = findStage('0_');
-      if (s0 && s0.status !== 'skipped') setSvgStage(0, OK, `PASS · ${fmtSec(s0.duration_ms)}`);
-      else setSvgStage(0, SKIP, 'SKIPPED');
+      if (!s0 || s0.status === 'skipped') {
+        setSvgStage(0, SKIP, 'SKIPPED');
+      } else if (s0.status === 'failed' || s0.status === 'error' || s0.ok === false) {
+        setSvgStage(0, FAIL, `FAILED · ${fmtSec(s0.duration_ms)}`);
+      } else if (s0.status === 'completed' || s0.ok === true || (Boolean(s0.reply_preview) && s0.duration_ms != null)) {
+        setSvgStage(0, OK, `PASS · ${fmtSec(s0.duration_ms)}`);
+      } else {
+        setSvgStage(0, FAIL, `FAILED · ${fmtSec(s0.duration_ms)}`);
+      }
 
       const s1 = findStage('1_');
       if (!run.approved) {
@@ -458,10 +465,14 @@
       }
 
       const s4 = findStage('4_');
-      if (s4 && s4.status !== 'skipped') {
+      if (!s4 || s4.status === 'skipped') {
+        setSvgStage(4, SKIP, 'SKIPPED');
+      } else if (s4.status === 'failed' || s4.status === 'error' || s4.ok === false) {
+        setSvgStage(4, FAIL, `FAILED · ${fmtSec(s4.duration_ms)}`);
+      } else if (s4.status === 'completed' || s4.ok === true || Boolean(s4.import_receipt)) {
         setSvgStage(4, OK, `SAVED · ${fmtSec(s4.duration_ms)}`);
       } else {
-        setSvgStage(4, SKIP, 'SKIPPED');
+        setSvgStage(4, FAIL, `FAILED · ${fmtSec(s4.duration_ms)}`);
       }
     }
 

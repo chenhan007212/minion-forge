@@ -338,6 +338,18 @@ def test_router_budget_within_and_exceeded() -> None:
     return plugin_py, test_py
 
 
+def detect_goal_domain(*, slug: str = "", goal: str = "") -> str:
+    """Resolve canonical Cortensor plugin domain with PoI/budget prioritized over latency substrings."""
+    lowered = f"{slug} {goal}".lower()
+    if any(k in lowered for k in ("poi", "consensus", "quorum")):
+        return "poi"
+    if any(k in lowered for k in ("budget", "sla", "timeout", "router")):
+        return "budget"
+    if any(k in lowered for k in ("p95", "latency")):
+        return "latency"
+    return "generic"
+
+
 def select_blueprint_sources(*, slug: str, goal: str) -> tuple[str, str, str]:
     """Select the closest goal-aware Cortensor blueprint and return (blueprint_name, plugin_py, test_py)."""
     lowered = f"{slug} {goal}".lower()
@@ -468,14 +480,10 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
 
     async_import = "from asyncio import run as _asyncio_run\n" if is_async_tool else ""
     invoke_expr = _invoke(call_args_repr)
-    lowered_goal = f"{slug} {goal}".lower()
-    requires_numeric_metric = any(k in lowered_goal for k in ("p95", "latency"))
-    is_poi_goal = (not requires_numeric_metric) and any(
-        k in lowered_goal for k in ("poi", "consensus", "quorum")
-    )
-    is_budget_goal = (not requires_numeric_metric) and (not is_poi_goal) and any(
-        k in lowered_goal for k in ("budget", "sla", "timeout", "router")
-    )
+    domain = detect_goal_domain(slug=slug, goal=goal)
+    requires_numeric_metric = domain == "latency"
+    is_poi_goal = domain == "poi"
+    is_budget_goal = domain == "budget"
 
     str_list_arg_idx = next(
         (
@@ -588,11 +596,11 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
             f"    single = {single_invoke}\n"
             "    assert isinstance(single, dict)\n"
             '    single_decisions = [v for k, v in single.items() if any(tok in str(k).lower() for tok in ("consensus", "quorum", "agreed", "reached")) and isinstance(v, bool)]\n'
-            '    assert all(v is True for v in single_decisions), f"Expected consensus=True on single PoI output, got {single!r}"\n'
+            '    assert single_decisions and all(v is True for v in single_decisions), f"Expected non-empty consensus=True on single PoI output, got {single!r}"\n'
             f"    split = {split_invoke}\n"
             "    assert isinstance(split, dict)\n"
             '    split_decisions = [v for k, v in split.items() if any(tok in str(k).lower() for tok in ("consensus", "quorum", "agreed", "reached")) and isinstance(v, bool)]\n'
-            '    assert all(v is False for v in split_decisions), f"Expected consensus=False on 3-way split PoI outputs, got {split!r}"\n'
+            '    assert split_decisions and all(v is False for v in split_decisions), f"Expected non-empty consensus=False on 3-way split PoI outputs, got {split!r}"\n'
         )
     elif tool_fn_name and is_budget_goal and num_arg_idx is not None:
         sample_num = arg_specs[num_arg_idx][1]
@@ -618,14 +626,14 @@ def render_deterministic_plugin_tests(*, slug: str, plugin_code: str, goal: str 
             f"    for out in ({zero_invoke}, {neg_invoke}):\n"
             "        assert isinstance(out, dict)\n"
             '        numeric_metrics = [v for k, v in out.items() if any(tok in str(k).lower() for tok in ("projected", "timeout", "ms", "seconds")) and isinstance(v, (int, float)) and not isinstance(v, bool)]\n'
-            '        assert all(v >= 0 for v in numeric_metrics), f"Expected non-negative budget/timeout metrics for zero/negative input, got {out!r}"\n\n\n'
+            '        assert numeric_metrics and all(v >= 0 for v in numeric_metrics), f"Expected non-empty non-negative budget/timeout metrics for zero/negative input, got {out!r}"\n\n\n'
             "def test_extreme_budget_boundary() -> None:\n"
             "    discovered = discover_plugin_manifests([PLUGIN_ROOT], verify_checksums=True)\n"
             "    module = load_plugin_module(discovered[0])\n"
             f"    out = {extreme_invoke}\n"
             "    assert isinstance(out, dict)\n"
             '    within_vals = [v for k, v in out.items() if "within" in str(k).lower() and isinstance(v, bool)]\n'
-            '    assert all(v is False for v in within_vals), f"Expected within_budget=False for extreme latency input, got {out!r}"\n'
+            '    assert within_vals and all(v is False for v in within_vals), f"Expected non-empty within_budget=False for extreme latency input, got {out!r}"\n'
         )
 
     return (
