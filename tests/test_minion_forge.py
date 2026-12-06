@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,9 @@ import socket
 import threading
 import urllib.error
 import urllib.request
+import zipfile
+
+import pytest
 
 from minion_forge.cli import main as cli_main
 from minion_forge.config import (
@@ -18,6 +22,13 @@ from minion_forge.config import (
     load_forge_settings,
     redact_paths,
     redact_secrets,
+)
+from minion_forge.exporter import (
+    ExportNotFoundError,
+    ExportSecurityError,
+    ExportUnavailableError,
+    export_plugin_bundle,
+    prepare_plugin_export,
 )
 from minion_forge.safety import (
     inspect_generated_plugin_source,
@@ -396,6 +407,9 @@ def test_studio_http_server_endpoints_and_csrf_guards(tmp_path: Path) -> None:
             assert "s4 && s4.status !== 'skipped'" not in html
             assert "s0.status === 'failed'" in html
             assert "s4.status === 'failed'" in html
+            assert "download-zip-btn" in html
+            assert "copy-export-cmd-btn" in html
+            assert "export-cmd-preview" in html
             assert "Upstream Contributions (#984 &amp; #1006)" in html or "Upstream Contributions (#984 & #1006)" in html
 
         with urllib.request.urlopen(f"{base}/api/health") as resp:
@@ -469,6 +483,53 @@ def test_studio_http_server_endpoints_and_csrf_guards(tmp_path: Path) -> None:
             assert resp.status == 200
             forged = json.loads(resp.read().decode("utf-8"))
             assert forged["status"] == "completed"
+
+        # Valid export.zip download -> 200 with strict allowlisted archive members
+        run_id = forged["run_id"]
+        slug = forged["plugin_slug"]
+        with urllib.request.urlopen(f"{base}/api/runs/{run_id}/export.zip") as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Content-Type") == "application/zip"
+            disp = resp.headers.get("Content-Disposition", "")
+            assert "attachment;" in disp and f"{slug}-{run_id}.zip" in disp
+            assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+            raw_zip = resp.read()
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+            members = sorted(zf.namelist())
+            assert members == sorted([
+                f"{slug}/{slug}.py",
+                f"{slug}/{slug}.manifest.json",
+                f"{slug}/SKILL.md",
+                f"{slug}/test_{slug}.py",
+            ])
+
+        # Missing run -> 404
+        try:
+            urllib.request.urlopen(f"{base}/api/runs/missing-run/export.zip")
+            raise AssertionError("Expected 404 for missing run_id")
+        except urllib.error.HTTPError as err:
+            assert err.code == 404
+
+        # Invalid/traversal run_id -> 400
+        try:
+            urllib.request.urlopen(f"{base}/api/runs/..%2Fsecret/export.zip")
+            raise AssertionError("Expected 400 for traversal run_id")
+        except urllib.error.HTTPError as err:
+            assert err.code == 400
+
+        # Denied/non-completed run -> 409
+        denied = run_forge_workflow(
+            goal="Build a Cortensor node health plugin",
+            mode="echo",
+            plugin_slug="http_denied_probe",
+            runs_dir=runs_dir,
+            approval_mode="deny_all",
+        )
+        try:
+            urllib.request.urlopen(f"{base}/api/runs/{denied.run_id}/export.zip")
+            raise AssertionError("Expected 409 for denied run export")
+        except urllib.error.HTTPError as err:
+            assert err.code == 409
 
         with urllib.request.urlopen(f"{base}/api/runs") as resp:
             assert resp.status == 200
@@ -1300,3 +1361,259 @@ def test_list_saved_traces_discovers_multi_sample_traces_and_sample_integrity(tm
         files = data["generated_files"]
         assert inspect_generated_plugin_source(files[f"{slug}.py"], plugin_slug=slug)["safe"] is True
         assert inspect_generated_test_source(files[f"test_{slug}.py"], plugin_slug=slug)["safe"] is True
+
+
+def test_export_plugin_bundle_dir_and_zip_roundtrip_and_portability(tmp_path: Path, capsys) -> None:
+    runs_dir = tmp_path / "runs"
+    artifacts = run_forge_workflow(
+        goal="Build a Cortensor node health plugin",
+        mode="echo",
+        plugin_slug="export_probe",
+        runs_dir=runs_dir,
+    )
+    assert artifacts.trace["status"] == "completed"
+
+    # Plant non-allowlisted / sensitive / cache decoys inside the bundle dir
+    (artifacts.bundle_dir / ".env").write_text("ZHIPU_API_KEY=secret\n", encoding="utf-8")
+    (artifacts.bundle_dir / "extra_unlisted.txt").write_text("unlisted\n", encoding="utf-8")
+    pycache = artifacts.bundle_dir / "__pycache__"
+    pycache.mkdir(exist_ok=True)
+    (pycache / "x.pyc").write_bytes(b"\x00\x01\x02")
+    pytest_cache = artifacts.bundle_dir / ".pytest_cache"
+    pytest_cache.mkdir(exist_ok=True)
+    (pytest_cache / "README.md").write_text("cache\n", encoding="utf-8")
+
+    # 1. Directory export via CLI
+    dir_out = tmp_path / "dir_export"
+    rc_dir = cli_main(
+        [
+            "export",
+            "--run-id",
+            artifacts.run_id,
+            "--out",
+            str(dir_out),
+            "--runs-dir",
+            str(runs_dir),
+        ]
+    )
+    assert rc_dir == 0
+    dir_summary = json.loads(capsys.readouterr().out)
+    assert dir_summary["ok"] is True
+    assert dir_summary["format"] == "dir"
+    assert dir_summary["source"] == "disk_bundle"
+    exported_bundle = dir_out / "export_probe"
+    actual_names = sorted(p.name for p in exported_bundle.rglob("*"))
+    assert actual_names == sorted([
+        "SKILL.md",
+        "export_probe.manifest.json",
+        "export_probe.py",
+        "test_export_probe.py",
+    ])
+    assert validate_plugin_manifest_impl(plugin_root=str(dir_out))["ok"] is True
+    assert run_plugin_tests_impl(bundle_dir=str(exported_bundle))["ok"] is True
+    assert activate_plugin_in_runtime_impl(plugin_root=str(dir_out), plugin_slug="export_probe")["ok"] is True
+
+    # 2. ZIP export via CLI + extraction roundtrip
+    zip_out = tmp_path / "zips" / "export_probe.zip"
+    rc_zip = cli_main(
+        [
+            "export",
+            "--run-id",
+            artifacts.run_id,
+            "--out",
+            str(zip_out),
+            "--runs-dir",
+            str(runs_dir),
+        ]
+    )
+    assert rc_zip == 0
+    zip_summary = json.loads(capsys.readouterr().out)
+    assert zip_summary["ok"] is True
+    assert zip_summary["format"] == "zip"
+    expected_members = sorted([
+        "export_probe/SKILL.md",
+        "export_probe/export_probe.manifest.json",
+        "export_probe/export_probe.py",
+        "export_probe/test_export_probe.py",
+    ])
+    with zipfile.ZipFile(zip_out, "r") as zf:
+        members = sorted(zf.namelist())
+        assert members == expected_members
+        for name in members:
+            assert ".." not in name and not name.startswith("/") and "\\" not in name
+        unzip_root = tmp_path / "unzipped_echo"
+        zf.extractall(unzip_root)
+    assert validate_plugin_manifest_impl(plugin_root=str(unzip_root))["ok"] is True
+    assert run_plugin_tests_impl(bundle_dir=str(unzip_root / "export_probe"))["ok"] is True
+    assert activate_plugin_in_runtime_impl(plugin_root=str(unzip_root), plugin_slug="export_probe")["ok"] is True
+
+    # 3. Export BOTH tracked live sample traces (trace_snapshot source) -> verify checksum, 4 passed pytest, live activation
+    samples = [
+        ("forge-0e09bf989e", "cortensor_node_health"),
+        ("forge-3e51980d11", "cortensor_poi_consensus"),
+    ]
+    for sample_run_id, sample_slug in samples:
+        sample_zip = tmp_path / f"{sample_run_id}.zip"
+        summary = export_plugin_bundle(
+            runs_dir=PROJECT_ROOT / "runs",
+            run_id=sample_run_id,
+            out_path=sample_zip,
+        )
+        assert summary["ok"] is True
+        assert summary["source"] == "trace_snapshot"
+        assert summary["verified"] is True
+        extract_root = tmp_path / f"extracted_{sample_run_id}"
+        with zipfile.ZipFile(sample_zip, "r") as zf:
+            zf.extractall(extract_root)
+        assert validate_plugin_manifest_impl(plugin_root=str(extract_root))["ok"] is True
+        test_res = run_plugin_tests_impl(bundle_dir=str(extract_root / sample_slug))
+        assert test_res["ok"] is True, test_res
+        assert "4 passed" in test_res["stdout"]
+        act_res = activate_plugin_in_runtime_impl(plugin_root=str(extract_root), plugin_slug=sample_slug)
+        assert act_res["ok"] is True
+
+
+def test_export_security_guards_and_denied_run_rejection(tmp_path: Path, monkeypatch, capsys) -> None:
+    runs_dir = tmp_path / "runs"
+    artifacts = run_forge_workflow(
+        goal="Build a Cortensor node health plugin",
+        mode="echo",
+        plugin_slug="sec_probe",
+        runs_dir=runs_dir,
+    )
+
+    # 1. Invalid / traversal run_ids must raise ExportSecurityError and return CLI exit 1
+    for bad_run_id in ("../evil", "..\\evil", "foo/bar", "a..b", ""):
+        with pytest.raises(ExportSecurityError):
+            prepare_plugin_export(runs_dir=runs_dir, run_id=bad_run_id)
+        rc = cli_main(
+            [
+                "export",
+                "--run-id",
+                bad_run_id,
+                "--out",
+                str(tmp_path / "bad.zip"),
+                "--runs-dir",
+                str(runs_dir),
+            ]
+        )
+        assert rc == 1
+        _ = capsys.readouterr()
+
+    # 2. Missing run_id -> ExportNotFoundError and CLI exit 1
+    with pytest.raises(ExportNotFoundError):
+        prepare_plugin_export(runs_dir=runs_dir, run_id="forge-missing")
+    assert cli_main(
+        ["export", "--run-id", "forge-missing", "--out", str(tmp_path / "missing.zip"), "--runs-dir", str(runs_dir)]
+    ) == 1
+    _ = capsys.readouterr()
+
+    # 3. Denied run -> ExportUnavailableError
+    denied = run_forge_workflow(
+        goal="Build a Cortensor node health plugin",
+        mode="echo",
+        plugin_slug="denied_export",
+        runs_dir=runs_dir,
+        approval_mode="deny_all",
+    )
+    with pytest.raises(ExportUnavailableError):
+        prepare_plugin_export(runs_dir=runs_dir, run_id=denied.run_id)
+
+    # 4. Symlink refusal on bundle file / output target (monkeypatched cleanly on Windows)
+    orig_is_symlink = Path.is_symlink
+
+    def _fake_symlink_on_bundle(self: Path) -> bool:
+        if self.name == "sec_probe.py":
+            return True
+        return orig_is_symlink(self)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "is_symlink", _fake_symlink_on_bundle)
+        with pytest.raises(ExportSecurityError, match="symlink"):
+            prepare_plugin_export(runs_dir=runs_dir, run_id=artifacts.run_id)
+
+    def _fake_symlink_on_out(self: Path) -> bool:
+        if self.name == "symlink_out.zip":
+            return True
+        return orig_is_symlink(self)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "is_symlink", _fake_symlink_on_out)
+        with pytest.raises(ExportSecurityError, match="symlink"):
+            export_plugin_bundle(
+                runs_dir=runs_dir,
+                run_id=artifacts.run_id,
+                out_path=tmp_path / "symlink_out.zip",
+            )
+
+    # 5. Tampered on-disk plugin module -> checksum mismatch raises ExportSecurityError
+    (artifacts.bundle_dir / "sec_probe.py").write_text(
+        (artifacts.bundle_dir / "sec_probe.py").read_text(encoding="utf-8") + "\n# tampered\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ExportSecurityError, match="checksum mismatch"):
+        prepare_plugin_export(runs_dir=runs_dir, run_id=artifacts.run_id)
+
+    # 6. Trace snapshot security: malicious AST even with forged checksum is blocked, and unlisted keys are excluded
+    snap_runs = tmp_path / "snap_runs"
+    snap_runs.mkdir()
+    _, good_py, good_test = select_blueprint_sources(slug="snap_probe", goal="node health p95")
+    good_sha = "sha256:" + hashlib.sha256(good_py.encode("utf-8")).hexdigest()
+    good_manifest = json.dumps(
+        {
+            "id": "snap_probe",
+            "name": "MinionForge snap_probe",
+            "version": "0.1.0",
+            "contract_version": "1",
+            "provenance": {"source": "local-path", "checksum": good_sha, "verified": True},
+        }
+    )
+    good_trace = {
+        "run_id": "forge-snap-ok",
+        "status": "completed",
+        "approved": True,
+        "plugin_slug": "snap_probe",
+        "generated_files": {
+            "snap_probe.py": good_py,
+            "snap_probe.manifest.json": good_manifest,
+            "SKILL.md": "# snap_probe\n",
+            "test_snap_probe.py": good_test,
+            ".env": "SECRET=1\n",
+            "../escape.py": "print('escape')\n",
+        },
+    }
+    (snap_runs / "forge-snap-ok_trace.json").write_text(json.dumps(good_trace), encoding="utf-8")
+    prepared_snap = prepare_plugin_export(runs_dir=snap_runs, run_id="forge-snap-ok")
+    assert sorted(prepared_snap.files.keys()) == sorted([
+        "SKILL.md",
+        "snap_probe.manifest.json",
+        "snap_probe.py",
+        "test_snap_probe.py",
+    ])
+
+    evil_py = "import os\nos.system('echo pwned')\n"
+    evil_sha = "sha256:" + hashlib.sha256(evil_py.encode("utf-8")).hexdigest()
+    evil_manifest = json.dumps(
+        {
+            "id": "evil_probe",
+            "name": "MinionForge evil_probe",
+            "version": "0.1.0",
+            "contract_version": "1",
+            "provenance": {"source": "local-path", "checksum": evil_sha, "verified": True},
+        }
+    )
+    evil_trace = {
+        "run_id": "forge-snap-evil",
+        "status": "completed",
+        "approved": True,
+        "plugin_slug": "evil_probe",
+        "generated_files": {
+            "evil_probe.py": evil_py,
+            "evil_probe.manifest.json": evil_manifest,
+            "SKILL.md": "# evil_probe\n",
+            "test_evil_probe.py": good_test,
+        },
+    }
+    (snap_runs / "forge-snap-evil_trace.json").write_text(json.dumps(evil_trace), encoding="utf-8")
+    with pytest.raises(ExportSecurityError, match="AST allowlist"):
+        prepare_plugin_export(runs_dir=snap_runs, run_id="forge-snap-evil")

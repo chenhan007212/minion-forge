@@ -9,6 +9,7 @@ import sys
 from typing import Sequence
 
 from minion_forge.config import DEFAULT_AUDIT_REPORT_PATH, DEFAULT_RUNS_DIR, DEFAULT_SAMPLE_TRACE_PATH
+from minion_forge.exporter import ExportError, export_plugin_bundle
 from minion_forge.ui.server import serve_studio
 from minion_forge.workflow import list_saved_traces, run_forge_workflow
 
@@ -45,6 +46,11 @@ def _build_parser() -> argparse.ArgumentParser:
     replay_p = sub.add_parser("replay", help="Print a saved sanitized MinionForge trace summary")
     replay_p.add_argument("--trace", default=str(DEFAULT_SAMPLE_TRACE_PATH))
     replay_p.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
+
+    export_p = sub.add_parser("export", help="Export a verified OpenMinion plugin bundle to a directory or .zip archive")
+    export_p.add_argument("--run-id", required=True, help="Completed MinionForge run_id to export")
+    export_p.add_argument("--out", required=True, help="Destination plugin root directory or .zip file path")
+    export_p.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
 
     return parser
 
@@ -152,6 +158,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         traces = list_saved_traces(Path(args.runs_dir))
         print(f"Found {len(traces)} saved traces.")
+        return 0
+
+    if args.command == "export":
+        try:
+            summary = export_plugin_bundle(
+                runs_dir=Path(args.runs_dir),
+                run_id=args.run_id,
+                out_path=Path(args.out),
+            )
+        except (ExportError, OSError) as exc:
+            print(f"minion-forge: export failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(summary, indent=2, ensure_ascii=True))
         return 0
 
     return 1

@@ -298,6 +298,15 @@
 
       <div role="tabpanel" id="panel-files" aria-labelledby="tab-files" hidden>
         <div class="panel-inner">
+          <div>
+            <h3>Export Verified Plugin Bundle &amp; Load Locally</h3>
+            <div class="controls-row" style="margin-bottom:0.6rem">
+              <button type="button" class="primary" id="download-zip-btn" disabled>Download bundle (.zip)</button>
+              <button type="button" id="copy-export-cmd-btn" disabled>Copy load command</button>
+              <span class="muted" id="export-status">Select a completed run to export.</span>
+            </div>
+            <pre id="export-cmd-preview">Select a completed run to see OPENMINION_PLUGIN_PATHS load commands.</pre>
+          </div>
           <div class="grid-2">
             <div>
               <h3>Live APIRuntime Activation &amp; Tool Smoke Test</h3>
@@ -524,6 +533,35 @@
       document.getElementById('live-activation-output').textContent = JSON.stringify(run.live_activation || {}, null, 2);
       document.getElementById('pytest-output').textContent = v.pytest_stdout || 'No pytest output.';
       const files = run.generated_files || {};
+      const downloadBtn = document.getElementById('download-zip-btn');
+      const copyCmdBtn = document.getElementById('copy-export-cmd-btn');
+      const exportStatus = document.getElementById('export-status');
+      const exportPreview = document.getElementById('export-cmd-preview');
+      const exportable = run.status === 'completed'
+        && run.approved === true
+        && Boolean(run.plugin_slug)
+        && Object.keys(files).length >= 4;
+      downloadBtn.disabled = !exportable;
+      copyCmdBtn.disabled = !exportable;
+      if (exportable) {
+        const rid = String(run.run_id || '');
+        const slug = String(run.plugin_slug || '');
+        exportStatus.textContent = `Ready to export ${slug} (${rid}).`;
+        exportPreview.textContent = [
+          '# PowerShell (Windows)',
+          `minion-forge export --run-id ${rid} --out .\\exported_plugins`,
+          '$env:OPENMINION_PLUGIN_PATHS = (Resolve-Path .\\exported_plugins).Path',
+          `pytest .\\exported_plugins\\${slug}\\test_${slug}.py`,
+          '',
+          '# Bash (Linux / macOS)',
+          `minion-forge export --run-id ${rid} --out ./exported_plugins`,
+          'export OPENMINION_PLUGIN_PATHS="$(pwd)/exported_plugins"',
+          `pytest ./exported_plugins/${slug}/test_${slug}.py`,
+        ].join('\n');
+      } else {
+        exportStatus.textContent = `Export unavailable (status=${run.status || 'unknown'}, approved=${Boolean(run.approved)}).`;
+        exportPreview.textContent = 'Select a completed and approved run to generate OPENMINION_PLUGIN_PATHS load commands.';
+      }
       document.getElementById('files-list').innerHTML = Object.entries(files).map(([name, content]) => `
         <div>
           <h4>${esc(name)}</h4>
@@ -644,6 +682,58 @@
       } finally {
         window.clearInterval(timerId);
         btn.disabled = false;
+      }
+    });
+
+    document.getElementById('download-zip-btn').addEventListener('click', async () => {
+      const run = state.activeRun;
+      const statusEl = document.getElementById('export-status');
+      if (!run || !run.run_id) return;
+      const btn = document.getElementById('download-zip-btn');
+      btn.disabled = true;
+      statusEl.textContent = `Preparing verified bundle for ${run.run_id}...`;
+      try {
+        const res = await fetch(`/api/runs/${encodeURIComponent(run.run_id)}/export.zip`);
+        if (!res.ok) {
+          let errMsg = `Export failed (${res.status})`;
+          try {
+            const errJson = await res.json();
+            if (errJson && errJson.error) errMsg = errJson.error;
+          } catch (_) {
+            // ignore non-JSON error body
+          }
+          throw new Error(errMsg);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${run.plugin_slug || 'plugin'}-${run.run_id}.zip`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        const source = res.headers.get('X-MinionForge-Export-Source') || 'bundle';
+        statusEl.textContent = `Downloaded ${link.download} (${source}).`;
+      } catch (err) {
+        statusEl.textContent = `Export error: ${err.message}`;
+      } finally {
+        btn.disabled = !(run.status === 'completed' && run.approved === true && Boolean(run.plugin_slug) && Object.keys(run.generated_files || {}).length >= 4);
+      }
+    });
+
+    document.getElementById('copy-export-cmd-btn').addEventListener('click', async () => {
+      const statusEl = document.getElementById('export-status');
+      const cmdText = document.getElementById('export-cmd-preview').textContent || '';
+      if (!cmdText) return;
+      try {
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+          throw new Error('Clipboard API unavailable in this browser context');
+        }
+        await navigator.clipboard.writeText(cmdText);
+        statusEl.textContent = 'Copied OPENMINION_PLUGIN_PATHS load commands to clipboard.';
+      } catch (err) {
+        statusEl.textContent = `Copy failed: ${err.message}`;
       }
     });
 

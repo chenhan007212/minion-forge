@@ -10,7 +10,7 @@ from pathlib import Path
 import secrets
 import threading
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import openminion
 
@@ -20,6 +20,13 @@ from minion_forge.config import (
     DEFAULT_RUNS_DIR,
     PROJECT_ROOT,
     load_forge_settings,
+)
+from minion_forge.exporter import (
+    ExportNotFoundError,
+    ExportSecurityError,
+    ExportUnavailableError,
+    build_bundle_zip_bytes,
+    prepare_plugin_export,
 )
 from minion_forge.workflow import PRESET_GOALS, list_saved_traces, run_forge_workflow
 
@@ -69,6 +76,22 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_bytes(
+        self,
+        status: int,
+        data: bytes,
+        *,
+        content_type: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
     def _is_allowed_local_origin(self) -> bool:
         host_header = str(self.headers.get("Host") or "").strip().lower()
         host_only = host_header.split(":")[0]
@@ -108,6 +131,37 @@ class StudioHandler(BaseHTTPRequestHandler):
                 {
                     "runs": list_saved_traces(self.runs_dir),
                     "presets": PRESET_GOALS,
+                },
+            )
+            return
+
+        if parsed.path.startswith("/api/runs/") and parsed.path.endswith("/export.zip"):
+            if not self._is_allowed_local_origin():
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden Origin/Host"})
+                return
+            raw_run_id = unquote(parsed.path[len("/api/runs/") : -len("/export.zip")])
+            try:
+                prepared = prepare_plugin_export(runs_dir=self.runs_dir, run_id=raw_run_id)
+                zip_bytes = build_bundle_zip_bytes(prepared)
+            except ExportSecurityError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except ExportNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except ExportUnavailableError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            self._send_bytes(
+                HTTPStatus.OK,
+                zip_bytes,
+                content_type="application/zip",
+                extra_headers={
+                    "Content-Disposition": f'attachment; filename="{prepared.plugin_slug}-{prepared.run_id}.zip"',
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "X-MinionForge-Export-Source": prepared.source,
+                    "X-MinionForge-Plugin-Checksum": prepared.checksum,
                 },
             )
             return
