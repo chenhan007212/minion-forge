@@ -208,7 +208,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "cortensor-probe",
         help="Probe public read-only Cortensor telemetry and evaluate gateway HTTP RTT using a forged plugin",
     )
-    probe_p.add_argument("--run-id", default=DEFAULT_PROBE_RUN_ID, help="Completed latency plugin run_id to evaluate")
+    probe_p.add_argument(
+        "--run-id",
+        default=None,
+        help=f"Completed latency plugin run_id (live default: {DEFAULT_PROBE_RUN_ID}; snapshot default: recorded plugin.run_id)",
+    )
     probe_p.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
     probe_p.add_argument("--gateway-url", default=DEFAULT_CORTENSOR_GATEWAY_URL, help="Cortensor gateway base URL")
     probe_p.add_argument("--samples", type=int, default=4, help="Sequential /health HTTP RTT sample count (1-10)")
@@ -356,6 +360,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
+        if args.save and args.out:
+            print(
+                "minion-forge: cortensor-probe failed: --save cannot be combined with --out.",
+                file=sys.stderr,
+            )
+            return 1
 
         runs_dir_path = Path(args.runs_dir)
         save_path: Path | None = None
@@ -382,11 +392,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     stdout_payload = dict(report)
                     stdout_payload["snapshot_source"] = _format_cli_path(args.from_snapshot)
                     print(json.dumps(stdout_payload, indent=2, ensure_ascii=True))
-                    return 0
+                    return 1 if int(report["health"].get("samples_succeeded") or 0) == 0 else 0
 
                 report = run_cortensor_probe(
                     runs_dir=runs_dir_path,
-                    run_id=args.run_id,
+                    run_id=(args.run_id or DEFAULT_PROBE_RUN_ID),
                     gateway_url=args.gateway_url,
                     samples=args.samples,
                     timeout=args.timeout,
@@ -406,6 +416,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         if save_path is not None:
             stdout_payload["saved_path"] = _format_cli_path(str(save_path))
         print(json.dumps(stdout_payload, indent=2, ensure_ascii=True))
-        return 1 if report["health"]["samples_succeeded"] == 0 and not report["telemetry"]["ok"] else 0
+        return 1 if int(report["health"].get("samples_succeeded") or 0) == 0 else 0
 
     return 1

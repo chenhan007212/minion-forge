@@ -4,6 +4,8 @@
 
 > Built for **Cortensor Hackathon #5** (`openminion>=0.1.25,<0.2.0`, MIT License).
 
+> **Other tools report what broke. MinionForge dynamically authors, self-heals, gates before disk write, exports, and live-loads verified OpenMinion plugins.**
+
 **MinionForge** turns a natural-language Cortensor builder goal into a verified, live-loaded OpenMinion `0.1.25` local manifest plugin through a 5-stage self-healing pipeline. Candidate plugin code and non-executed LLM test drafts pass a best-effort AST static pre-check *(bypassable in CPython; not an OS sandbox)* and an explicit pre-write approval gate before writing MinionForge's deterministic pytest harness and checksum-stamped bundle to disk. Every completed **live** plugin is independently re-tested inside a real `subagent()` verifier, live-loaded in a fresh `APIRuntime` smoke check, and exportable as a clean directory or `.zip` archive via CLI or Web Studio.
 
 ## Verification & Evidence Snapshot
@@ -169,7 +171,7 @@ python3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m minion_forge export --run-id forge-0e09bf989e --out .\exported_plugins
 .\.venv\Scripts\python.exe -m minion_forge export --run-id forge-0e09bf989e --out .\cortensor_node_health.zip
 
-# Cortensor public read-only telemetry (~2-3s offline snapshot replay; ~10-15s live probe, no API key)
+# Cortensor public read-only telemetry (~5-6s offline snapshot replay; ~10-15s live probe, no API key)
 .\.venv\Scripts\python.exe -m minion_forge cortensor-probe --from-snapshot runs/cortensor_live_probe.json
 .\.venv\Scripts\python.exe -m minion_forge cortensor-probe --run-id forge-0e09bf989e --samples 4 --save
 ```

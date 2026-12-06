@@ -2,7 +2,8 @@
 
 ## Positioning & Security Boundary
 
-**MinionForge** is an OpenMinion `0.1` plugin forge (author -> static AST pre-check -> pre-write approval -> deterministic test harness -> `subagent()` verifier -> clean `APIRuntime` export).  
+**MinionForge** is an OpenMinion `0.1` plugin forge (author -> static AST pre-check -> pre-write approval -> deterministic test harness -> `subagent()` verifier -> clean `APIRuntime` export).
+
 To prove forged plugins process real Cortensor production data **without** weakening [`safety.py`](../src/minion_forge/safety.py), network I/O stays strictly in MinionForge's host layer ([`src/minion_forge/cortensor_probe.py`](../src/minion_forge/cortensor_probe.py)) while the forged `cortensor_node_health` plugin (`forge-0e09bf989e`) remains pure, offline Python loaded via `APIRuntime`.
 
 > **Boundary Statement:** Public read-only Cortensor production telemetry; no Portal inference key used.
@@ -39,7 +40,7 @@ Captured live on **`2026-12-06T15:19:01Z`** against `https://api.cortensor.app` 
 
 ## Reproducible Commands & Honest Timing
 
-- **Offline Snapshot Replay (~2–3 seconds, zero network required):**
+- **Offline Snapshot Replay (~5–6 seconds on fresh `APIRuntime` boot + SQLite bootstrap, zero network required):**
   ```powershell
   .\.venv\Scripts\python.exe -m minion_forge cortensor-probe --from-snapshot runs/cortensor_live_probe.json
   ```
@@ -47,6 +48,7 @@ Captured live on **`2026-12-06T15:19:01Z`** against `https://api.cortensor.app` 
   ```powershell
   .\.venv\Scripts\python.exe -m minion_forge cortensor-probe --run-id forge-0e09bf989e --samples 4 --save
   ```
+- **CLI Logging Privacy Note:** By default, `minion-forge cortensor-probe` suppresses OpenMinion `INFO` runtime logs on stderr so local host paths never print during terminal usage or demos. Passing `--verbose` re-enables OpenMinion `INFO` diagnostics for local debugging (avoid `--verbose` during screen recordings).
 
 ---
 

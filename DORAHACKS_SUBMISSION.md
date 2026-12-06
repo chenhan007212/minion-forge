@@ -6,7 +6,7 @@
 `MinionForge`
 
 ### One-Line Tagline
-A self-healing OpenMinion `0.1` dynamic plugin forge with deterministic contract test harness isolation, best-effort AST static pre-checks, pre-write human approval gates, real `subagent()` verifier execution, live `APIRuntime` activation, 10-block Windows 11 audit, upstream `#940` PR mitigation, and CSRF-hardened Web Studio.
+Other tools report what broke. MinionForge dynamically authors, self-heals, gates before disk write, exports, and live-loads verified OpenMinion `0.1` plugins — backed by deterministic test harness isolation, best-effort AST static pre-checks, real `subagent()` verifier execution, 10-block Windows 11 audit, upstream `#940` PR mitigation, and CSRF-hardened Web Studio.
 
 ### Summary & OpenMinion `0.1.25` SDK Integration
 **MinionForge (`v0.3.1`)** turns a natural-language Cortensor builder goal into a verified, live-tested OpenMinion local manifest plugin (`<slug>.manifest.json`, `<slug>.py` with `REGISTRAR = build_registrar(...)`, `SKILL.md`, deterministic `test_<slug>.py`, and non-executable `llm_suggested_tests.py.txt`) through a **5-stage self-healing OpenMinion `0.1.25` workflow**:
@@ -54,7 +54,7 @@ Record at 1080p or 720p (`demo.mp4` or unlisted YouTube/Loom). **NEVER open `.en
 
 ### 1:25 – 1:50 | Stage 2 Verifier, Bundle Export & Live Cortensor Telemetry (`cortensor-probe`, 25s)
 - In **Tab 2 / JSON**, show `tool_audit`: `check_plugin_safety`, `validate_plugin_manifest`, and `run_plugin_tests` (`4 passed in 1.99s`) executed inside `subagent()` + `Handoff`, not copied from Stage 1, then run `minion-forge export --run-id forge-0e09bf989e --out .\exported_plugins` (or click **`Download bundle (.zip)`**) for clean `OPENMINION_PLUGIN_PATHS` portability.
-- Run `.\.venv\Scripts\python.exe -m minion_forge cortensor-probe --from-snapshot runs/cortensor_live_probe.json` (~2–3s offline replay; or `--samples 4 --save` ~10–15s live): show the forged `cortensor_node_health` plugin running in a fresh `APIRuntime` on `4-sample client-side gateway HTTP RTT` (`degraded`, `p95_ms: 3649.09`) alongside separate host-layer findings from `api.cortensor.app` (`incident`, `oss-120b no_pinned_capacity`, **public read-only Cortensor production telemetry; no Portal inference key used**).
+- Run `.\.venv\Scripts\python.exe -m minion_forge cortensor-probe --from-snapshot runs/cortensor_live_probe.json` (~5–6s offline replay; or `--samples 4 --save` ~10–15s live): show the forged `cortensor_node_health` plugin running in a fresh `APIRuntime` on `4-sample client-side gateway HTTP RTT` (`degraded`, `p95_ms: 3649.09`) alongside separate host-layer findings from `api.cortensor.app` (`incident`, `oss-120b no_pinned_capacity`, **public read-only Cortensor production telemetry; no Portal inference key used**).
 
 ### 1:50 – 2:00 | 10/10 Audit, Automated Suite & Upstream Contributions (`#984` & `#1006`)
 - Run `.\.venv\Scripts\python.exe -m pytest -v` (`20 passed`) and `.\.venv\Scripts\python.exe -m minion_forge audit` (`10/10 PASS`, `5` findings), then briefly click **Tab 4 — Upstream Contributions (#984 & #1006)** (`8 passed`, `8109305` `git apply --check` clean).

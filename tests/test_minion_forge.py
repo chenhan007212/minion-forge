@@ -1843,7 +1843,16 @@ def test_cli_privacy_redacts_paths_and_silences_openminion_logs(tmp_path: Path, 
         assert forbidden not in export_err
 
 
-def test_cortensor_probe_live_mocked_chains_and_edge_cases(tmp_path: Path) -> None:
+def test_cortensor_probe_live_mocked_chains_and_edge_cases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def _forbid_urlopen(*args, **kwargs):
+        raise AssertionError("External network call forbidden during pytest")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_urlopen)
+
     repo_runs = PROJECT_ROOT / "runs"
     runs_dir = tmp_path / "runs"
     runs_dir.mkdir()
@@ -1863,6 +1872,7 @@ def test_cortensor_probe_live_mocked_chains_and_edge_cases(tmp_path: Path) -> No
                 "routes": ["Pool route 2"],
                 "session_count": 4,
                 "capacity_state": "active_capacity",
+                "internal_endpoint": "http://10.0.0.5:9000",
             },
             {
                 "alias": "oss-120b",
@@ -1915,6 +1925,28 @@ def test_cortensor_probe_live_mocked_chains_and_edge_cases(tmp_path: Path) -> No
     )
     serialized = json.dumps(report)
     assert "redis_target" not in serialized
+    assert "internal_endpoint" not in serialized
+    assert set(report["health"].keys()) == {
+        "url",
+        "http_status",
+        "samples_requested",
+        "samples_succeeded",
+        "samples_failed",
+        "rtt_ms",
+        "sample_details",
+        "service",
+        "environment",
+        "status",
+        "maintenance_mode",
+        "models",
+        "active_capacity_models",
+        "no_pinned_capacity_models",
+        "total_sessions",
+    }
+    assert all(
+        set(m.keys()) == {"alias", "router_pool", "routes", "session_count", "capacity_state"}
+        for m in report["health"]["models"]
+    )
     assert report["telemetry"]["non_null_bucket_count"] == 2
     assert report["telemetry"]["total_buckets"] == 3
     assert report["plugin"]["smoke_input"]["latencies"] == report["health"]["rtt_ms"]
@@ -1925,7 +1957,7 @@ def test_cortensor_probe_live_mocked_chains_and_edge_cases(tmp_path: Path) -> No
     assert report["host_verdict"]["telemetry_status"] == "incident"
     assert report["host_verdict"]["capacity_warnings"] == ["oss-120b"]
 
-    # Partial /health failure (1 of 4 raises HTTPError 500)
+    # Partial /health failure (1 of 4 raises HTTPError 500) + empty series -> CLI rc == 0 (3/4 OK)
     partial_calls = {"health": 0}
 
     def _partial_fetcher(url: str, *, timeout: float = 10.0):
@@ -1936,7 +1968,10 @@ def test_cortensor_probe_live_mocked_chains_and_edge_cases(tmp_path: Path) -> No
             return 200, 900.0, health_payload
         return 200, 1200.0, {"charts": {"latency": {"series": []}}}
 
-    partial = run_cortensor_probe(runs_dir=runs_dir, samples=4, fetcher=_partial_fetcher)
+    monkeypatch.setattr("minion_forge.cortensor_probe._http_get_json", _partial_fetcher)
+    rc_partial = cli_main(["cortensor-probe", "--samples", "4", "--runs-dir", str(runs_dir)])
+    assert rc_partial == 0
+    partial = json.loads(capsys.readouterr().out)
     assert partial["health"]["samples_succeeded"] == 3
     assert partial["health"]["samples_failed"] == 1
     assert len(partial["health"]["rtt_ms"]) == 3
@@ -1944,21 +1979,47 @@ def test_cortensor_probe_live_mocked_chains_and_edge_cases(tmp_path: Path) -> No
     assert partial["telemetry"]["non_null_bucket_count"] == 0
     assert partial["telemetry"]["summary"] == {}
 
-    # Total failure (timeout on /health, HTTP 500 on /public/stats/summary)
+    # 0/4 /health failure while telemetry succeeds 200 -> CLI MUST return 1 & status == "unreachable"
+    def _health_down_telemetry_ok(url: str, *, timeout: float = 10.0):
+        if url.endswith("/health"):
+            raise urllib.error.HTTPError(url, 500, "Gateway Down", None, io.BytesIO(b"down"))
+        return 200, 1100.0, stats_payload
+
+    monkeypatch.setattr("minion_forge.cortensor_probe._http_get_json", _health_down_telemetry_ok)
+    rc_health_down = cli_main(["cortensor-probe", "--samples", "4", "--runs-dir", str(runs_dir)])
+    assert rc_health_down == 1
+    health_down = json.loads(capsys.readouterr().out)
+    assert health_down["health"]["samples_succeeded"] == 0
+    assert health_down["health"]["samples_failed"] == 4
+    assert health_down["health"]["status"] == "unreachable"
+    assert health_down["host_verdict"]["gateway_status"] == "unreachable"
+    assert health_down["telemetry"]["ok"] is True
+
+    # Total failure (4/4 timeout on /health, HTTP 500 on /public/stats/summary) -> CLI rc == 1
     def _fail_fetcher(url: str, *, timeout: float = 10.0):
         if url.endswith("/health"):
             raise TimeoutError("timed out")
         raise urllib.error.HTTPError(url, 500, "Down", None, io.BytesIO(b"down"))
 
-    total_fail = run_cortensor_probe(runs_dir=runs_dir, samples=2, fetcher=_fail_fetcher)
+    monkeypatch.setattr("minion_forge.cortensor_probe._http_get_json", _fail_fetcher)
+    rc_total_fail = cli_main(["cortensor-probe", "--samples", "4", "--runs-dir", str(runs_dir)])
+    assert rc_total_fail == 1
+    total_fail = json.loads(capsys.readouterr().out)
     assert total_fail["health"]["samples_succeeded"] == 0
+    assert total_fail["health"]["status"] == "unreachable"
     assert total_fail["plugin"]["smoke_output"]["status"] == "no_data"
     assert total_fail["host_verdict"]["gateway_status"] == "unreachable"
     assert total_fail["host_verdict"]["telemetry_status"] == "unavailable"
 
-    # Incompatible non-latency PoI plugin raises CortensorProbeError
+    # Incompatible non-latency PoI plugin raises CortensorProbeError & CLI rc == 1
     with pytest.raises(CortensorProbeError, match="latencies"):
         run_cortensor_probe(runs_dir=runs_dir, run_id="forge-3e51980d11", samples=1, fetcher=_ok_fetcher)
+    monkeypatch.setattr("minion_forge.cortensor_probe._http_get_json", _ok_fetcher)
+    rc_poi = cli_main(
+        ["cortensor-probe", "--run-id", "forge-3e51980d11", "--samples", "1", "--runs-dir", str(runs_dir)]
+    )
+    assert rc_poi == 1
+    assert "latencies" in capsys.readouterr().err
 
     # Unsafe URLs and invalid sample counts raise CortensorProbeError
     for bad_url in ("file:///C:/Windows/win.ini", "http://example.com", "https://user:pass@api.cortensor.app"):
@@ -1974,6 +2035,11 @@ def test_cortensor_probe_snapshot_replay_and_cli_privacy(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    def _forbid_urlopen(*args, **kwargs):
+        raise AssertionError("External network call forbidden during pytest")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_urlopen)
+
     repo_runs = PROJECT_ROOT / "runs"
 
     def _mock_fetcher(url: str, *, timeout: float = 10.0):
@@ -2027,18 +2093,70 @@ def test_cortensor_probe_snapshot_replay_and_cli_privacy(
     ):
         assert forbidden not in combined
 
-    # Reject --from-snapshot combined with --save
+    # Snapshot with custom plugin.run_id is honored automatically (without passing --run-id)
+    echo_runs = tmp_path / "echo_runs"
+    echo_artifacts = run_forge_workflow(
+        goal="Build a Cortensor node health latency monitor plugin",
+        mode="echo",
+        plugin_slug="custom_rtt_health",
+        runs_dir=echo_runs,
+    )
+    custom_snap = tmp_path / "custom_echo_snap.json"
+    run_cortensor_probe(
+        runs_dir=echo_runs,
+        run_id=echo_artifacts.run_id,
+        samples=2,
+        save_path=custom_snap,
+        fetcher=_mock_fetcher,
+    )
+    rc_custom = cli_main(["cortensor-probe", "--from-snapshot", str(custom_snap), "--runs-dir", str(echo_runs)])
+    assert rc_custom == 0
+    custom_out = json.loads(capsys.readouterr().out)
+    assert custom_out["plugin"]["run_id"] == echo_artifacts.run_id
+    assert custom_out["plugin"]["plugin_slug"] == "custom_rtt_health"
+
+    # Snapshot referencing PoI plugin without --run-id fails on the PoI plugin (not silently default run_id)
+    poi_snap_data = json.loads(snap_path.read_text(encoding="utf-8"))
+    poi_snap_data["plugin"]["run_id"] = "forge-3e51980d11"
+    poi_snap = tmp_path / "poi_snap.json"
+    poi_snap.write_text(json.dumps(poi_snap_data), encoding="utf-8")
+    rc_poi_snap = cli_main(["cortensor-probe", "--from-snapshot", str(poi_snap), "--runs-dir", str(repo_runs)])
+    assert rc_poi_snap == 1
+    poi_err = capsys.readouterr().err
+    assert "cortensor_poi_consensus" in poi_err
+
+    # 0/4 snapshot replay returns rc == 1 and normalizes stale health.status="ok" -> "unreachable"
+    zero_snap_data = json.loads(snap_path.read_text(encoding="utf-8"))
+    zero_snap_data["health"]["status"] = "ok"
+    zero_snap_data["health"]["samples_succeeded"] = 0
+    zero_snap_data["health"]["samples_failed"] = 4
+    zero_snap_data["health"]["rtt_ms"] = []
+    zero_snap = tmp_path / "zero_snap.json"
+    zero_snap.write_text(json.dumps(zero_snap_data), encoding="utf-8")
+    rc_zero = cli_main(["cortensor-probe", "--from-snapshot", str(zero_snap), "--runs-dir", str(repo_runs)])
+    assert rc_zero == 1
+    zero_out = json.loads(capsys.readouterr().out)
+    assert zero_out["health"]["status"] == "unreachable"
+    assert zero_out["host_verdict"]["gateway_status"] == "unreachable"
+
+    # Reject --from-snapshot combined with --save, and reject --save combined with --out
     rc_bad_combo = cli_main(
         ["cortensor-probe", "--from-snapshot", str(snap_path), "--save", "--runs-dir", str(repo_runs)]
     )
     assert rc_bad_combo == 1
     assert "--from-snapshot" in capsys.readouterr().err
 
-    # Symlink refusal on --from-snapshot and --out sanitizes host paths on stderr
+    rc_save_out_combo = cli_main(
+        ["cortensor-probe", "--save", "--out", str(tmp_path / "conflict.json"), "--runs-dir", str(repo_runs)]
+    )
+    assert rc_save_out_combo == 1
+    assert "--save cannot be combined with --out" in capsys.readouterr().err
+
+    # Symlink refusal on --from-snapshot, --out, and ancestor directory sanitizes host paths on stderr
     orig_is_symlink = Path.is_symlink
 
     def _fake_symlink(self: Path) -> bool:
-        if self.name in {"sym_snap.json", "sym_out.json"}:
+        if self.name in {"sym_snap.json", "sym_out.json", "sym_parent"}:
             return True
         return orig_is_symlink(self)
 
@@ -2053,17 +2171,17 @@ def test_cortensor_probe_snapshot_replay_and_cli_privacy(
     for forbidden in (str(tmp_path), home_str, "C:\\Users"):
         assert forbidden not in snap_err
 
-    sym_out = tmp_path / "sym_out.json"
     monkeypatch.setattr("minion_forge.cortensor_probe._http_get_json", _mock_fetcher)
-    with monkeypatch.context() as mp:
-        mp.setattr(Path, "is_symlink", _fake_symlink)
-        rc_sym_out = cli_main(
-            ["cortensor-probe", "--samples", "1", "--out", str(sym_out), "--runs-dir", str(repo_runs)]
-        )
-    assert rc_sym_out == 1
-    out_err = capsys.readouterr().err
-    for forbidden in (str(tmp_path), home_str, "C:\\Users"):
-        assert forbidden not in out_err
+    for bad_out in (tmp_path / "sym_out.json", tmp_path / "sym_parent" / "child" / "out.json"):
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "is_symlink", _fake_symlink)
+            rc_sym_out = cli_main(
+                ["cortensor-probe", "--samples", "1", "--out", str(bad_out), "--runs-dir", str(repo_runs)]
+            )
+        assert rc_sym_out == 1
+        out_err = capsys.readouterr().err
+        for forbidden in (str(tmp_path), home_str, "C:\\Users"):
+            assert forbidden not in out_err
 
     # Verify tracked runs/cortensor_live_probe.json replays cleanly offline
     tracked_snap = repo_runs / "cortensor_live_probe.json"

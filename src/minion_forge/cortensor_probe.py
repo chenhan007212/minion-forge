@@ -277,13 +277,14 @@ def probe_gateway_health(
     gateway_url: str = DEFAULT_CORTENSOR_GATEWAY_URL,
     samples: int = 4,
     timeout: float = 10.0,
-    fetcher: Callable[..., tuple[int, float, Any]] = _http_get_json,
+    fetcher: Callable[..., tuple[int, float, Any]] | None = None,
 ) -> dict[str, Any]:
     """Measure sequential client-side HTTP RTT samples against Cortensor /health."""
     base = validate_gateway_url(gateway_url)
     if not isinstance(samples, int) or isinstance(samples, bool) or not (1 <= samples <= 10):
         raise CortensorProbeError(f"Sample count must be an integer between 1 and 10, got {samples!r}.")
     safe_timeout = _validate_timeout(timeout)
+    active_fetcher = _http_get_json if fetcher is None else fetcher
     health_url = f"{base}/health"
 
     rtt_ms: list[float] = []
@@ -293,7 +294,7 @@ def probe_gateway_health(
 
     for idx in range(1, samples + 1):
         try:
-            code, measured_rtt, payload = _call_fetcher(fetcher, health_url, timeout=safe_timeout)
+            code, measured_rtt, payload = _call_fetcher(active_fetcher, health_url, timeout=safe_timeout)
             http_status = int(code)
             if int(code) == 200 and _is_finite_number(measured_rtt) and float(measured_rtt) >= 0.0:
                 clean_rtt = round(float(measured_rtt), 2)
@@ -332,6 +333,8 @@ def probe_gateway_health(
 
     succeeded = len(rtt_ms)
     failed = samples - succeeded
+    if succeeded == 0:
+        latest_health_data["status"] = "unreachable"
     return {
         "url": health_url,
         "http_status": http_status,
@@ -348,15 +351,16 @@ def probe_public_telemetry(
     *,
     gateway_url: str = DEFAULT_CORTENSOR_GATEWAY_URL,
     timeout: float = 10.0,
-    fetcher: Callable[..., tuple[int, float, Any]] = _http_get_json,
+    fetcher: Callable[..., tuple[int, float, Any]] | None = None,
 ) -> dict[str, Any]:
     """Fetch public read-only Cortensor aggregate telemetry from /public/stats/summary."""
     base = validate_gateway_url(gateway_url)
     safe_timeout = _validate_timeout(timeout)
+    active_fetcher = _http_get_json if fetcher is None else fetcher
     stats_url = f"{base}/public/stats/summary"
 
     try:
-        code, measured_rtt, payload = _call_fetcher(fetcher, stats_url, timeout=safe_timeout)
+        code, measured_rtt, payload = _call_fetcher(active_fetcher, stats_url, timeout=safe_timeout)
         status_code = int(code)
         probe_rtt = round(float(measured_rtt), 2) if _is_finite_number(measured_rtt) else None
         if status_code != 200:
@@ -520,11 +524,26 @@ def compute_host_verdict(
     }
 
 
+def _refuse_symlink_path(target: Path, *, label: str) -> None:
+    """Reject symlinks at the target path or any user-controlled ancestor directory."""
+    if target.is_symlink():
+        raise CortensorProbeError(f"Refusing symlink {label}: {target.name}")
+    stop_dirs: set[Path] = set()
+    for candidate in (Path.cwd(), Path.home(), Path(tempfile.gettempdir())):
+        stop_dirs.add(candidate.absolute())
+        try:
+            stop_dirs.add(candidate.resolve())
+        except OSError:
+            pass
+    for parent in target.absolute().parents:
+        if parent == parent.parent or parent in stop_dirs:
+            break
+        if parent.is_symlink():
+            raise CortensorProbeError(f"Refusing symlink ancestor for {label}: {parent.name}")
+
+
 def _write_clean_snapshot(save_path: Path, report: dict[str, Any]) -> None:
-    if save_path.is_symlink():
-        raise CortensorProbeError(f"Refusing symlink snapshot destination: {save_path.name}")
-    if save_path.parent.is_symlink():
-        raise CortensorProbeError(f"Refusing symlink snapshot parent directory: {save_path.parent.name}")
+    _refuse_symlink_path(save_path, label="snapshot destination")
     resolved_target = save_path.resolve()
     resolved_target.parent.mkdir(parents=True, exist_ok=True)
     resolved_target.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
@@ -539,7 +558,7 @@ def run_cortensor_probe(
     timeout: float = 10.0,
     probe_threshold_ms: float = DEFAULT_PROBE_THRESHOLD_MS,
     save_path: Path | None = None,
-    fetcher: Callable[..., tuple[int, float, Any]] = _http_get_json,
+    fetcher: Callable[..., tuple[int, float, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run live read-only Cortensor telemetry capture and evaluate gateway RTTs in APIRuntime."""
     base = validate_gateway_url(gateway_url)
@@ -595,8 +614,7 @@ def replay_cortensor_probe_snapshot(
     probe_threshold_ms: float | None = None,
 ) -> dict[str, Any]:
     """Replay a saved Cortensor probe snapshot completely offline through a fresh APIRuntime."""
-    if snapshot_path.is_symlink():
-        raise CortensorProbeError(f"Refusing symlink snapshot file: {snapshot_path.name}")
+    _refuse_symlink_path(snapshot_path, label="snapshot file")
     if not snapshot_path.exists() or not snapshot_path.is_file():
         raise CortensorProbeError(f"Cortensor probe snapshot not found: {snapshot_path.name}")
     try:
@@ -614,6 +632,13 @@ def replay_cortensor_probe_snapshot(
     if not isinstance(rtt_ms, list):
         raise CortensorProbeError("Cortensor snapshot health.rtt_ms must be a list.")
 
+    normalized_health = dict(health)
+    if len(rtt_ms) == 0 or "samples_succeeded" not in normalized_health:
+        normalized_health["samples_succeeded"] = len(rtt_ms)
+    if int(normalized_health.get("samples_succeeded") or 0) == 0:
+        normalized_health["samples_succeeded"] = 0
+        normalized_health["status"] = "unreachable"
+
     recorded_plugin = raw_snapshot.get("plugin") if isinstance(raw_snapshot.get("plugin"), dict) else {}
     effective_run_id = run_id or str(recorded_plugin.get("run_id") or DEFAULT_PROBE_RUN_ID)
     threshold_to_use = probe_threshold_ms
@@ -627,10 +652,10 @@ def replay_cortensor_probe_snapshot(
         run_id=effective_run_id,
         rtt_ms=rtt_ms,
         probe_threshold_ms=threshold_to_use,
-        error_count=int(health.get("samples_failed") or 0),
+        error_count=int(normalized_health.get("samples_failed") or 0),
     )
     host_verdict = compute_host_verdict(
-        health=health,
+        health=normalized_health,
         telemetry=telemetry,
         plugin_result=plugin_result,
     )
@@ -641,7 +666,7 @@ def replay_cortensor_probe_snapshot(
         "captured_at": str(raw_snapshot.get("captured_at") or ""),
         "replayed_at": _utc_now_iso(),
         "source_urls": raw_snapshot.get("source_urls", {}),
-        "health": health,
+        "health": normalized_health,
         "telemetry": telemetry,
         "plugin": plugin_result,
         "host_verdict": host_verdict,
