@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
+import logging
+import os
 from pathlib import Path
+import re
 import sys
 from typing import Any, Sequence
 
@@ -19,13 +24,87 @@ from minion_forge.ui.server import serve_studio
 from minion_forge.workflow import list_saved_traces, run_forge_workflow
 
 
+_WIN_ABS_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s'\",;)]+")
+
+
 def _format_cli_path(raw_path: str) -> str:
     """Display workspace-relative paths cleanly and redact host prefixes otherwise."""
     try:
         rel = Path(raw_path).resolve().relative_to(Path.cwd().resolve())
         return "." if rel == Path(".") else f"./{rel.as_posix()}"
     except (OSError, ValueError):
-        return redact_paths(raw_path)
+        redacted = redact_paths(raw_path)
+        has_drive = len(redacted) >= 2 and redacted[1] == ":" and redacted[0].isalpha()
+        still_abs = (
+            Path(redacted).is_absolute()
+            or redacted.startswith("/")
+            or redacted.startswith("\\")
+            or has_drive
+        )
+        if still_abs:
+            leaf = raw_path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            return f"<OUTSIDE_WORKSPACE>/{leaf}" if leaf else "<OUTSIDE_WORKSPACE>"
+        return redacted.replace("\\", "/")
+
+
+def _sanitize_cli_error(text: str, *, known_paths: Sequence[str] = ()) -> str:
+    """Redact host paths and user directories from CLI error messages."""
+    cleaned = text
+    variants: list[tuple[str, str]] = []
+    for raw_p in known_paths:
+        if not raw_p:
+            continue
+        replacement = _format_cli_path(raw_p)
+        candidates = [raw_p]
+        try:
+            candidates.append(str(Path(raw_p).resolve()))
+        except OSError:
+            pass
+        for cand in candidates:
+            for item in (cand, cand.replace("\\", "/"), cand.replace("\\", "\\\\")):
+                if len(item) >= 3:
+                    variants.append((item, replacement))
+    variants.sort(key=lambda pair: len(pair[0]), reverse=True)
+    for raw_variant, replacement in variants:
+        cleaned = cleaned.replace(raw_variant, replacement)
+    cleaned = redact_paths(cleaned)
+    return _WIN_ABS_PATH_RE.sub("<HOST_PATH>", cleaned)
+
+
+@contextmanager
+def _cli_logging_guard(*, verbose: bool) -> Iterator[None]:
+    """Suppress verbose OpenMinion runtime INFO logs on CLI stderr unless --verbose is passed."""
+    prev_env = os.environ.get("OPENMINION_LOG_LEVEL")
+    root_logger = logging.getLogger()
+    om_logger = logging.getLogger("openminion")
+    prev_root_level = root_logger.level
+    prev_om_level = om_logger.level
+    saved_handlers: list[tuple[logging.Handler, int]] = []
+    for handler in [*root_logger.handlers, *om_logger.handlers]:
+        if (
+            isinstance(handler, logging.StreamHandler)
+            and not isinstance(handler, logging.FileHandler)
+            and "LogCapture" not in type(handler).__name__
+        ):
+            saved_handlers.append((handler, handler.level))
+
+    if not verbose:
+        os.environ["OPENMINION_LOG_LEVEL"] = "ERROR"
+        root_logger.setLevel(logging.ERROR)
+        om_logger.setLevel(logging.ERROR)
+        for handler, _ in saved_handlers:
+            handler.setLevel(logging.ERROR)
+    try:
+        yield
+    finally:
+        if prev_env is None:
+            os.environ.pop("OPENMINION_LOG_LEVEL", None)
+        else:
+            os.environ["OPENMINION_LOG_LEVEL"] = prev_env
+        root_logger.setLevel(prev_root_level)
+        om_logger.setLevel(prev_om_level)
+        for handler, old_level in saved_handlers:
+            handler.setLevel(old_level)
 
 
 def _sanitize_cli_export_summary(summary: dict[str, Any]) -> dict[str, Any]:
@@ -64,6 +143,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Prompt on stdin for explicit human ALLOW/DENY before writing & verifying forged code",
     )
+    forge_p.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Show verbose OpenMinion runtime logs on stderr",
+    )
 
     audit_p = sub.add_parser("audit", help="Display the 10-block OpenMinion Windows audit summary")
     audit_p.add_argument("--report-path", default=str(DEFAULT_AUDIT_REPORT_PATH))
@@ -92,18 +176,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "forge":
         approval_mode = "interactive" if args.interactive_approve else "policy_auto"
         try:
-            artifacts = run_forge_workflow(
-                goal=args.goal,
-                mode=args.mode,
-                plugin_slug=args.slug,
-                model_override=args.model,
-                base_url_override=args.base_url,
-                runs_dir=Path(args.runs_dir),
-                save_as_sample=args.save_sample,
-                approval_mode=approval_mode,
-            )
+            with _cli_logging_guard(verbose=bool(args.verbose)):
+                artifacts = run_forge_workflow(
+                    goal=args.goal,
+                    mode=args.mode,
+                    plugin_slug=args.slug,
+                    model_override=args.model,
+                    base_url_override=args.base_url,
+                    runs_dir=Path(args.runs_dir),
+                    save_as_sample=args.save_sample,
+                    approval_mode=approval_mode,
+                )
         except Exception as exc:
-            print(f"minion-forge: forge failed: {exc}", file=sys.stderr)
+            err_text = _sanitize_cli_error(str(exc), known_paths=(args.runs_dir,))
+            print(f"minion-forge: forge failed: {err_text}", file=sys.stderr)
             return 1
 
         if artifacts.trace.get("status") == "approval_cancelled_eof":
@@ -144,7 +230,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         report_path = Path(args.report_path)
         if not report_path.exists():
             print(
-                f"Audit report not found at {report_path}. Run scripts/audit_building_blocks.py first.",
+                f"Audit report not found at {_format_cli_path(str(report_path))}. "
+                "Run scripts/audit_building_blocks.py first.",
                 file=sys.stderr,
             )
             return 1
@@ -198,7 +285,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 out_path=Path(args.out),
             )
         except (ExportError, OSError) as exc:
-            print(f"minion-forge: export failed: {redact_paths(str(exc))}", file=sys.stderr)
+            err_text = _sanitize_cli_error(str(exc), known_paths=(args.out, args.runs_dir))
+            print(f"minion-forge: export failed: {err_text}", file=sys.stderr)
             return 1
         print(json.dumps(_sanitize_cli_export_summary(summary), indent=2, ensure_ascii=True))
         return 0

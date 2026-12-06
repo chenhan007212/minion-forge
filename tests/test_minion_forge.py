@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -15,7 +17,7 @@ import zipfile
 
 import pytest
 
-from minion_forge.cli import main as cli_main
+from minion_forge.cli import _format_cli_path, main as cli_main
 from minion_forge.config import (
     PROJECT_ROOT,
     build_openminion_config,
@@ -1702,3 +1704,120 @@ def test_export_security_guards_and_denied_run_rejection(tmp_path: Path, monkeyp
         scanned = prepare_plugin_export(runs_dir=snap_runs, run_id="forge-scan-ok")
         assert scanned.run_id == "forge-scan-ok"
         assert scanned.source == "trace_snapshot"
+
+
+def test_cli_privacy_redacts_paths_and_silences_openminion_logs(tmp_path: Path, monkeypatch, capsys) -> None:
+    # 1. Non-home / outside-workspace absolute paths never leak raw host paths
+    assert _format_cli_path("C:\\Windows\\Temp\\mf_abs_probe") == "<OUTSIDE_WORKSPACE>/mf_abs_probe"
+    assert _format_cli_path("/var/tmp/mf_abs_probe") == "<OUTSIDE_WORKSPACE>/mf_abs_probe"
+
+    runs_dir = tmp_path / "runs"
+    artifacts = run_forge_workflow(
+        goal="Build a Cortensor node health plugin",
+        mode="echo",
+        plugin_slug="priv_probe",
+        runs_dir=runs_dir,
+    )
+
+    outside_dir = tmp_path / "outside_root"
+    with monkeypatch.context() as mp:
+        mp.setattr("minion_forge.cli.redact_paths", lambda text, **kw: text)
+        rc_export = cli_main(
+            [
+                "export",
+                "--run-id",
+                artifacts.run_id,
+                "--out",
+                str(outside_dir),
+                "--runs-dir",
+                str(runs_dir),
+            ]
+        )
+    assert rc_export == 0
+    export_stdout = capsys.readouterr().out
+    export_summary = json.loads(export_stdout)
+    assert export_summary["output_path"] == "<OUTSIDE_WORKSPACE>/outside_root"
+    assert export_summary["bundle_dir"] == "<OUTSIDE_WORKSPACE>/priv_probe"
+    home_str = str(Path.home())
+    for forbidden in (str(tmp_path), home_str, home_str.replace("\\", "/"), "C:\\Users", "C:\\\\Users"):
+        assert forbidden not in export_stdout
+
+    # 2. Subprocess `forge --mode echo` suppresses OpenMinion INFO stderr logs containing host paths
+    sub_runs = tmp_path / "sub_runs"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "minion_forge",
+            "forge",
+            "--mode",
+            "echo",
+            "--goal",
+            "Build a Cortensor node health plugin",
+            "--slug",
+            "cli_priv_probe",
+            "--runs-dir",
+            str(sub_runs),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    forged_out = json.loads(proc.stdout)
+    assert forged_out["status"] == "completed"
+    combined = proc.stdout + "\n" + proc.stderr
+    for forbidden in (
+        home_str,
+        home_str.replace("\\", "/"),
+        home_str.replace("\\", "\\\\"),
+        "C:\\Users",
+        "C:\\\\Users",
+        "AppData",
+        "INFO openminion.",
+        "BrainBridgeService",
+    ):
+        assert forbidden not in combined
+
+    # 3. `audit` missing-report stderr redacts host paths
+    rc_audit = cli_main(["audit", "--report-path", str(tmp_path / "no_such_audit.json")])
+    assert rc_audit == 1
+    audit_err = capsys.readouterr().err
+    assert "Audit report not found at" in audit_err
+    for forbidden in (str(tmp_path), home_str, "C:\\Users"):
+        assert forbidden not in audit_err
+
+    with monkeypatch.context() as mp:
+        mp.setattr("minion_forge.cli.redact_paths", lambda text, **kw: text)
+        rc_audit_ext = cli_main(["audit", "--report-path", "C:\\Windows\\Temp\\no_such_audit.json"])
+    assert rc_audit_ext == 1
+    audit_ext_err = capsys.readouterr().err
+    assert "<OUTSIDE_WORKSPACE>/no_such_audit.json" in audit_ext_err
+    assert "C:\\Windows\\Temp" not in audit_ext_err
+
+    # 4. `export` error stderr on symlink refusal does not leak host absolute paths
+    orig_is_symlink = Path.is_symlink
+
+    def _fake_symlink_zip(self: Path) -> bool:
+        if self.name == "outside_symlink.zip":
+            return True
+        return orig_is_symlink(self)
+
+    outside_zip = tmp_path / "outside_symlink.zip"
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "is_symlink", _fake_symlink_zip)
+        rc_err = cli_main(
+            [
+                "export",
+                "--run-id",
+                artifacts.run_id,
+                "--out",
+                str(outside_zip),
+                "--runs-dir",
+                str(runs_dir),
+            ]
+        )
+    assert rc_err == 1
+    export_err = capsys.readouterr().err
+    for forbidden in (str(outside_zip), home_str, "C:\\Users"):
+        assert forbidden not in export_err

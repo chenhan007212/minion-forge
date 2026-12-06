@@ -1,5 +1,7 @@
 # MinionForge `v0.3.1`
 
+[![CI](https://github.com/chenhan007212/minion-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/chenhan007212/minion-forge/actions/workflows/ci.yml)
+
 > Built for **Cortensor Hackathon #5** (`openminion>=0.1.25,<0.2.0`, MIT License).
 
 **MinionForge** turns a natural-language Cortensor builder goal into a verified, live-loaded OpenMinion `0.1.25` local manifest plugin through a 5-stage self-healing pipeline. Candidate plugin code and non-executed LLM test drafts pass a best-effort AST static pre-check *(bypassable in CPython; not an OS sandbox)* and an explicit pre-write approval gate before writing MinionForge's deterministic pytest harness and checksum-stamped bundle to disk. Every completed **live** plugin is independently re-tested inside a real `subagent()` verifier, live-loaded in a fresh `APIRuntime` smoke check, and exportable as a clean directory or `.zip` archive via CLI or Web Studio.
@@ -8,11 +10,13 @@
 
 | Area | Verified Evidence |
 | :--- | :--- |
-| **Automated Suite & CI** | **`17 passed`** MinionForge + **`8 passed`** upstream `#940` (**`25 passed` combined**); GitHub Actions **4/4 jobs passing** on `c0c8beb` (`ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`, [Run `#47648115701`](https://github.com/chenhan007212/minion-forge/actions/runs/47648115701); macOS untested; see [GitHub Actions](https://github.com/chenhan007212/minion-forge/actions) for latest push) |
-| **Live Self-Healing Samples (`glm-4-flash`)** | **`2/2` live domain samples** (`forge-0e09bf989e` interactive latency + `forge-3e51980d11` PoI consensus, both `llm_dynamic` with real retry repair; *not a statistical success-rate claim*; Router SLA/budget verified offline via unit tests) |
+| **Automated Suite & CI** | **`18 passed`** MinionForge + **`8 passed`** upstream `#940` (**`26 passed` combined**); live CI badge / [GitHub Actions](https://github.com/chenhan007212/minion-forge/actions) (`4/4` matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`; latest verified push `c194aa0` / [Run `#47650465499`](https://github.com/chenhan007212/minion-forge/actions/runs/47650465499); macOS untested) |
+| **Live Self-Healing Samples (`glm-4-flash`)** | **`2/2` live domain samples** ([`runs/sample_trace.json`](./runs/sample_trace.json) interactive latency + [`runs/sample_trace_poi.json`](./runs/sample_trace_poi.json) PoI consensus, both `llm_dynamic` with real retry repair) |
 | **Portable Bundle Export** | CLI `minion-forge export` & Web Studio `.zip` download (`GET /api/runs/<run_id>/export.zip`) — allowlisted files only, **AST-checked & SHA-256 checksum-consistent** *(not cryptographically signed)*, refuses symlinks & non-empty target dirs |
 | **Windows 11 Audit** | **`10/10 PASS`** across OpenMinion `0.1.25` building blocks (`7` clean, `3` blocks with `5` documented findings in [`runs/audit_report.json`](./runs/audit_report.json)) |
 | **Upstream OpenMinion** | PR [`#984`](https://github.com/OpenMinion/openminion/pull/984) (`Refs #940`, `8109305`, **Open · Awaiting CI & Merge**) & original bug [`#1006`](https://github.com/OpenMinion/openminion/issues/1006) (`BUG-INDENT-STRIP-0125`, **Open · Confirmed by `@wireindevice`**, bounded proposal supported, awaiting Dec 9 UTC hold checkpoint) |
+
+> **Non-Claims:** `safety.py` + stripped-env `pytest` is a best-effort static pre-check, **not** an OS or container sandbox. The `2/2` live samples demonstrate self-healing behavior rather than a statistical success-rate claim. Router SLA/budget contracts are verified offline via automated unit tests (no live Cortensor network call claimed).
 
 ![MinionForge Web Studio — Trace-colored 5-stage SVG and self-healing timeline](./docs/studio_trace.png)
 *[Live trace `forge-0e09bf989e`: Stage 1 self-healed across 2 attempts; the `[act] closure judgment unavailable` prose line is an expected upstream OpenMinion warning—the run completed via independent Stage 2 & Stage 3 artifact verification.]*
@@ -28,7 +32,7 @@
 # 1. Install into a virtual environment (no API key needed for echo/tests/UI)
 python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 
-# 2. Run the automated verification suite (17 passed)
+# 2. Run the automated verification suite (18 passed)
 .\.venv\Scripts\python.exe -m pytest -v
 
 # 3. Launch the 4-tab Web Studio, run offline forge, or export a verified bundle
@@ -111,7 +115,7 @@ MinionForge orchestrates a **5-stage self-healing OpenMinion `0.1.25`** pipeline
 
 ## Platform Support & Quickstart
 
-- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`17 passed`** local / **`8 passed`** upstream = **`25 passed`** combined); **GitHub Actions CI 4/4 jobs passing on `c0c8beb`** (`ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`, [Run `#47648115701`](https://github.com/chenhan007212/minion-forge/actions/runs/47648115701); macOS untested; see [GitHub Actions](https://github.com/chenhan007212/minion-forge/actions) for latest push).
+- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`18 passed`** local / **`8 passed`** upstream = **`26 passed`** combined); live GitHub Actions workflow [`ci.yml`](https://github.com/chenhan007212/minion-forge/actions) (`4/4` matrix: `ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`; latest verified push `c194aa0` / [Run `#47650465499`](https://github.com/chenhan007212/minion-forge/actions/runs/47650465499)); **macOS untested**.
 
 ### 1. Create Environment & Install
 
