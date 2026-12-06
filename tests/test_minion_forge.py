@@ -1546,6 +1546,51 @@ def test_export_security_guards_and_denied_run_rejection(tmp_path: Path, monkeyp
                 out_path=tmp_path / "symlink_out.zip",
             )
 
+    # 4b. Dirty / non-empty target directory or non-directory path must be refused cleanly (no .env leakage)
+    dirty_out = tmp_path / "dirty_export"
+    dirty_bundle = dirty_out / "sec_probe"
+    dirty_bundle.mkdir(parents=True)
+    (dirty_bundle / ".env").write_text("ZHIPU_API_KEY=placeholder\n", encoding="utf-8")
+    (dirty_bundle / "extra_unlisted.txt").write_text("junk\n", encoding="utf-8")
+    with pytest.raises(ExportSecurityError, match="non-empty directory"):
+        export_plugin_bundle(runs_dir=runs_dir, run_id=artifacts.run_id, out_path=dirty_out)
+    assert (
+        cli_main(
+            [
+                "export",
+                "--run-id",
+                artifacts.run_id,
+                "--out",
+                str(dirty_out),
+                "--runs-dir",
+                str(runs_dir),
+            ]
+        )
+        == 1
+    )
+    _ = capsys.readouterr()
+    assert not (dirty_bundle / "sec_probe.py").exists()
+    assert not (dirty_bundle / "sec_probe.manifest.json").exists()
+
+    file_target_out = tmp_path / "file_target_export"
+    file_target_out.mkdir()
+    (file_target_out / "sec_probe").write_text("not a directory\n", encoding="utf-8")
+    with pytest.raises(ExportSecurityError, match="not a directory"):
+        export_plugin_bundle(runs_dir=runs_dir, run_id=artifacts.run_id, out_path=file_target_out)
+
+    clean_out = tmp_path / "clean_export"
+    clean_res = export_plugin_bundle(runs_dir=runs_dir, run_id=artifacts.run_id, out_path=clean_out)
+    assert clean_res["ok"] is True
+    clean_names = sorted(p.name for p in (clean_out / "sec_probe").rglob("*"))
+    assert clean_names == sorted([
+        "SKILL.md",
+        "sec_probe.manifest.json",
+        "sec_probe.py",
+        "test_sec_probe.py",
+    ])
+    assert not (clean_out / "sec_probe" / ".env").exists()
+    assert not (clean_out / "sec_probe" / "extra_unlisted.txt").exists()
+
     # 5. Tampered on-disk plugin module -> checksum mismatch raises ExportSecurityError
     (artifacts.bundle_dir / "sec_probe.py").write_text(
         (artifacts.bundle_dir / "sec_probe.py").read_text(encoding="utf-8") + "\n# tampered\n",
@@ -1617,3 +1662,27 @@ def test_export_security_guards_and_denied_run_rejection(tmp_path: Path, monkeyp
     (snap_runs / "forge-snap-evil_trace.json").write_text(json.dumps(evil_trace), encoding="utf-8")
     with pytest.raises(ExportSecurityError, match="AST allowlist"):
         prepare_plugin_export(runs_dir=snap_runs, run_id="forge-snap-evil")
+
+    # 7. Dangling symlink trace during fallback scan must not raise FileNotFoundError/OSError
+    scan_trace = dict(good_trace)
+    scan_trace["run_id"] = "forge-scan-ok"
+    (snap_runs / "sample_trace_custom.json").write_text(json.dumps(scan_trace), encoding="utf-8")
+    (snap_runs / "dangling_trace.json").write_text("{}", encoding="utf-8")
+    orig_stat = Path.stat
+
+    def _fake_dangling_is_symlink(self: Path) -> bool:
+        if self.name == "dangling_trace.json":
+            return True
+        return orig_is_symlink(self)
+
+    def _fake_dangling_stat(self: Path, *args, **kwargs):
+        if self.name == "dangling_trace.json":
+            raise FileNotFoundError("broken symlink")
+        return orig_stat(self, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "is_symlink", _fake_dangling_is_symlink)
+        mp.setattr(Path, "stat", _fake_dangling_stat)
+        scanned = prepare_plugin_export(runs_dir=snap_runs, run_id="forge-scan-ok")
+        assert scanned.run_id == "forge-scan-ok"
+        assert scanned.source == "trace_snapshot"

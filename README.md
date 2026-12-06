@@ -55,7 +55,7 @@
 - **Upstream Engineering Contributions (`OpenMinion/openminion#984` & `#1006`)**:
   - Audited all 10 OpenMinion `0.1.25` building blocks on Windows 11 (`10/10 PASS`, `7` clean, `3` blocks with `5` documented findings in `runs/audit_report.json`).
   - Authored [`patches/openminion_pr_940.patch`](./patches/openminion_pr_940.patch) (submitted as [`OpenMinion/openminion#984`](https://github.com/OpenMinion/openminion/pull/984), `Refs #940`, synced to `8109305`, **Open · Awaiting CI & Merge**), implementing a **partial mitigation** for process-owned non-UTF-8 interactive TTYs (covering `parse_args`, `_run_no_handler`, handlers, and error exits) plus lossless `ensure_ascii=True` JSON/JSONL fallback while intentionally keeping piped non-TTY streams strict (`8 passed` across `test_terminal_output_encoding.py` + `test_cli_main_signature_contract.py`; `git apply --check` clean).
-  - Filed original bug report [`OpenMinion/openminion#1006`](https://github.com/OpenMinion/openminion/issues/1006) (`BUG-INDENT-STRIP-0125`, **Open · Confirmed by `@wireindevice` as higher-priority content corruption; bounded design review in progress**): `_sanitize_visible_assistant_text()` (`message_payloads.py:93`) unconditionally strips leading indentation across OpenAI, OpenRouter, and Ollama responses.
+  - Filed original bug report [`OpenMinion/openminion#1006`](https://github.com/OpenMinion/openminion/issues/1006) (`BUG-INDENT-STRIP-0125`, **Open · Confirmed by `@wireindevice` as content corruption; bounded one-line proposal supported, awaiting Dec 9 UTC scope-hold checkpoint**): `_sanitize_visible_assistant_text()` (`message_payloads.py:93`) unconditionally strips leading indentation across OpenAI, OpenRouter, and Ollama responses.
 
 ## Verified Live Runs (`glm-4-flash`)
 
@@ -77,7 +77,7 @@
 
 ## Platform Support & Quickstart
 
-- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`15 passed`** local / **`8 passed`** upstream = **`23 passed`** combined); **GitHub Actions CI 4/4 green** on `feef2cb` (`ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`, `run #47275165380`; latest local commits re-run CI on push); **macOS untested**.
+- **Platform Support**: **Windows 11** (`Python 3.13.12`, verified locally: **`17 passed`** local / **`8 passed`** upstream = **`25 passed`** combined); **GitHub Actions CI 4/4 green on `cb12606`** (`ubuntu-latest` & `windows-latest` × Python `3.11` & `3.13`, `run #47636956484`; latest local export commits pending push & CI re-run); **macOS untested**.
 
 ### 1. Create Environment & Install
 
@@ -123,6 +123,11 @@ python3.11 -m venv .venv
 # View 10-block audit & sample replay
 .\.venv\Scripts\python.exe -m minion_forge audit
 .\.venv\Scripts\python.exe -m minion_forge replay
+
+# Export a verified plugin bundle to a clean directory or .zip archive (allowlisted files only,
+# AST-checked & SHA-256 checksum-consistent; refuses symlinks and non-empty target directories)
+.\.venv\Scripts\python.exe -m minion_forge export --run-id forge-0e09bf989e --out .\exported_plugins
+.\.venv\Scripts\python.exe -m minion_forge export --run-id forge-0e09bf989e --out .\cortensor_node_health.zip
 ```
 
 **Linux (POSIX):**
@@ -131,6 +136,8 @@ python3.11 -m venv .venv
 .venv/bin/python -m minion_forge forge --mode echo --interactive-approve --goal "Build a Cortensor router SLA check plugin"
 .venv/bin/python -m minion_forge audit
 .venv/bin/python -m minion_forge replay
+.venv/bin/python -m minion_forge export --run-id forge-0e09bf989e --out ./exported_plugins
+.venv/bin/python -m minion_forge export --run-id forge-0e09bf989e --out ./cortensor_node_health.zip
 ```
 
 ### 4. Launch the Web Studio
@@ -147,7 +154,7 @@ python3.11 -m venv .venv
 
 Open `http://127.0.0.1:8765` to explore the trace-colored 5-stage SVG workflow, elapsed forge timer, and all 4 tabs:
 1. **Trace & Self-Healing** (trace-driven SVG coloring & durations, multi-sample trace selector, attempt history, `ALLOW`/`DENY` audit log with `[SYNTHETIC]` markers for `echo` runs)
-2. **Forged Plugin & Live Activation** (fresh `APIRuntime` smoke output, `pytest` output, AST safety status, generated files including review-only `llm_suggested_tests.py.txt`)
+2. **Forged Plugin & Live Activation** (`Download bundle (.zip)` + copyable `OPENMINION_PLUGIN_PATHS` snippet via `GET /api/runs/<run_id>/export.zip`, fresh `APIRuntime` smoke output, `pytest` output, AST safety status, generated files including review-only `llm_suggested_tests.py.txt`)
 3. **10-Block Windows Audit** (`10/10 PASS` summary + 5 reproducible engineering findings)
 4. **Upstream Contributions (#984 & #1006)** (PR `#984` & Issue `#1006` live status cards, PR guide + live unified diff from `patches/openminion_pr_940.patch`)
 

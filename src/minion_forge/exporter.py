@@ -1,4 +1,4 @@
-"""Verified OpenMinion 0.1 plugin bundle exporter for MinionForge."""
+"""AST-checked & SHA-256 checksum-consistent OpenMinion 0.1 plugin bundle exporter for MinionForge."""
 
 from __future__ import annotations
 
@@ -87,14 +87,18 @@ def _locate_trace(resolved_runs: Path, run_id: str) -> dict[str, Any]:
         if isinstance(data, dict) and str(data.get("run_id") or "") == run_id:
             return data
 
-    candidates = sorted(
-        list(resolved_runs.glob("*_trace.json")) + list(resolved_runs.glob("sample_trace*.json")),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    for path in candidates:
+    sortable_candidates: list[tuple[float, Path]] = []
+    for path in list(resolved_runs.glob("*_trace.json")) + list(resolved_runs.glob("sample_trace*.json")):
         if path.is_symlink():
             continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        sortable_candidates.append((mtime, path))
+    sortable_candidates.sort(key=lambda item: item[0], reverse=True)
+
+    for _, path in sortable_candidates:
         try:
             resolved_path = path.resolve()
         except OSError:
@@ -310,7 +314,7 @@ def build_bundle_zip_bytes(prepared: PreparedBundleExport) -> bytes:
 
 
 def export_plugin_bundle(*, runs_dir: Path, run_id: str, out_path: Path) -> dict[str, Any]:
-    """Export a verified OpenMinion plugin bundle either as a .zip archive or a plugin root directory."""
+    """Export an AST-checked, checksum-consistent OpenMinion plugin bundle as a .zip archive or clean directory."""
     prepared = prepare_plugin_export(runs_dir=runs_dir, run_id=run_id)
     if out_path.is_symlink():
         raise ExportSecurityError(f"Refusing symlink export destination: {out_path}")
@@ -344,6 +348,15 @@ def export_plugin_bundle(*, runs_dir: Path, run_id: str, out_path: Path) -> dict
     resolved_bundle = bundle_dest.resolve()
     if not resolved_bundle.is_relative_to(out_root):
         raise ExportSecurityError(f"Destination bundle directory escapes output root: {bundle_dest}")
+    if bundle_dest.exists():
+        if not bundle_dest.is_dir():
+            raise ExportSecurityError(f"Export destination exists and is not a directory: {bundle_dest}")
+        existing = sorted(p.name for p in bundle_dest.iterdir())
+        if existing:
+            raise ExportSecurityError(
+                f"Refusing to export into non-empty directory '{bundle_dest.name}' "
+                f"(existing entries: {existing}); choose an empty --out directory or .zip path."
+            )
     resolved_bundle.mkdir(parents=True, exist_ok=True)
 
     written_files: list[str] = []
